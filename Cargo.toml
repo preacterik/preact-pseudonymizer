@@ -1,0 +1,42 @@
+[package]
+name = "cdq-pseudonym"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/preacterik/cdq-pseudonym"
+readme = "README.md"
+publish = false
+description = "Runs only in a client's environment: replaces MRNs with random pseudonyms, dates with day offsets and DOB with age before a CDQ upload, keeps the key locally, and re-matches CDQ results to MRNs. No network access."
+
+# No network crates, ever: tests/no_network.rs checks this list.
+[dependencies]
+aes-gcm = "0.10"
+argon2 = "0.5"
+base64 = "0.22"
+# No "clock" here: it pulls in time-zone crates (and, in the browser build,
+# JavaScript bindings). Only the command needs today's date.
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+csv = "1"
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+zeroize = "1"
+
+# The command-line tool (not in the browser build).
+clap = { version = "4", features = ["derive"], optional = true }
+rpassword = { version = "7", optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:rpassword", "chrono/clock"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cdq-pseudonym"
+path = "src/main.rs"
+required-features = ["cli"]

@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- Apache License 2.0, `SECURITY.md`, and a release workflow that signs
+  every release file with Sigstore and lists SHA-256 checksums.
+- Provider type, specialty, department and referred-to specialty columns
+  are kept as written (they describe the clinician, not the patient). A
+  column named `provider`, NPI numbers and clinician names are still
+  dropped.
+- `--drop-specialty-columns` (and a tick box on the browser page) to leave
+  those columns out.
+
+### Changed
+- Moved out of the CDQ server repository into its own repository, so it
+  can be inspected and built on its own. No dependency on any other CDQ
+  code.
+- The command line prints plain error messages (for example "the
+  crosswalk couldn't be decrypted: wrong passphrase, or the file was
+  changed") instead of internal error names, and names the file it
+  couldn't read.
+
+## [0.1.0] - 2026-12-04
+
+### Added
+- `deidentify`: MRN to a random `pid_` + 32 hex pseudonym (128 bits from
+  the OS CSPRNG), dates to day offsets from a per-patient index date,
+  date of birth to age (`90+` from 90), unknown and identifying columns
+  dropped; output as a CDQ API request body (JSON) or CSV.
+- `rematch`: CDQ JSON responses or CSVs back to MRNs and calendar dates.
+- Crosswalk key file, encrypted by default (AES-256-GCM, Argon2id),
+  written atomically with mode 0600 on Unix.
+- Offline single-file browser page built from the same code as
+  WebAssembly (`web/build.sh`), with a Content-Security-Policy forbidding
+  all network connections.
+- `tests/no_network.rs`: fails on any networking crate in the dependency
+  tree or socket/process code in the source.

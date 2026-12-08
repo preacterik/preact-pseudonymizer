@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network: the page may load nothing and connect nowhere. The tool's
+     code is inlined below by build.sh; files are read from and saved to
+     this computer only. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>CDQ pseudonym tool (offline)</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1b; background: #fff; }
+  fieldset { border: 1px solid #bbb; border-radius: 6px; margin: 1rem 0; padding: 1rem; }
+  label { display: block; margin: .5rem 0 .2rem; font-weight: 600; }
+  .note { color: #555; font-size: .9rem; }
+  .error { color: #a00; white-space: pre-line; }
+  pre { background: #f4f4f4; padding: .5rem; white-space: pre-wrap; }
+  button { font: inherit; padding: .4rem .9rem; }
+</style>
+</head>
+<body>
+<h1>CDQ pseudonym tool</h1>
+<p>Runs entirely in this browser. Nothing you open here leaves this computer: the page has no network access (its security policy forbids it). Keep the crosswalk (key) file in your environment; never send it to Preact.</p>
+
+<fieldset>
+  <legend>1. De-identify an extract</legend>
+  <label for="extract">Extract (CSV, one row per event)</label>
+  <input id="extract" type="file" accept=".csv,.tsv,.txt">
+  <label for="key1">Existing crosswalk (optional: reuse it so patients keep their pseudonyms)</label>
+  <input id="key1" type="file" accept=".json,.cdqkey">
+  <label for="asof">Evaluation (extract) date (optional)</label>
+  <input id="asof" type="date">
+  <label for="pass1">Crosswalk passphrase (12+ characters; leave empty only if you'll protect the file another way)</label>
+  <input id="pass1" type="password" autocomplete="new-password">
+  <label for="fmt">Output</label>
+  <select id="fmt"><option value="json">JSON (CDQ API request)</option><option value="csv">CSV</option></select>
+  <label><input id="dropspec" type="checkbox"> Leave out provider type and specialty</label>
+  <p class="note">The file this tool makes holds no information that identifies a patient: names, MRNs, dates of birth, calendar dates, addresses and contact details are removed or replaced. Provider type, specialty, department and referred-to specialty columns are kept as they are (they describe the clinician, not the patient; CDQ uses them to check visits with the right kind of clinician). The only clinician information that can remain is a name that is part of a clinic or department title, such as "Smith Family Medicine". A column named "provider", which usually holds clinicians' names, is always left out. Tick this box to leave the specialty and department columns out too.</p>
+  <p><button id="go1" type="button">De-identify</button></p>
+  <p id="out1" class="note" aria-live="polite"></p>
+</fieldset>
+
+<fieldset>
+  <legend>2. Re-match CDQ results to MRNs</legend>
+  <label for="results">CDQ results (JSON API response or CSV download)</label>
+  <input id="results" type="file" accept=".json,.csv">
+  <label for="key2">Crosswalk</label>
+  <input id="key2" type="file" accept=".json,.cdqkey">
+  <label for="pass2">Crosswalk passphrase</label>
+  <input id="pass2" type="password" autocomplete="current-password">
+  <p><button id="go2" type="button">Re-match</button></p>
+  <p id="out2" class="note" aria-live="polite"></p>
+</fieldset>
+
+<script>
+"use strict";
+const WASM_BASE64 = "__WASM_BASE64__";
+let wasm = null;
+
+async function load() {
+  const bytes = Uint8Array.from(atob(WASM_BASE64), c => c.charCodeAt(0));
+  const { instance } = await WebAssembly.instantiate(bytes, {
+    env: {
+      cdq_random_fill(ptr, len) {
+        crypto.getRandomValues(new Uint8Array(instance.exports.memory.buffer, ptr, len));
+      },
+    },
+  });
+  wasm = instance.exports;
+}
+
+function call(req) {
+  const enc = new TextEncoder().encode(JSON.stringify(req));
+  const p = wasm.cdq_alloc(enc.length);
+  new Uint8Array(wasm.memory.buffer, p, enc.length).set(enc);
+  const out = wasm.cdq_run(p, enc.length);
+  wasm.cdq_free(p, enc.length);
+  const len = new DataView(wasm.memory.buffer, out, 4).getUint32(0, true);
+  const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, out + 4, len));
+  wasm.cdq_free(out, len + 4);
+  return JSON.parse(text);
+}
+
+const text = f => f ? f.text() : Promise.resolve(null);
+
+function save(name, content, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function show(el, msg, isError) {
+  el.textContent = msg;
+  el.className = isError ? "error" : "note";
+}
+
+document.getElementById("go1").addEventListener("click", async () => {
+  const out = document.getElementById("out1");
+  const f = document.getElementById("extract").files[0];
+  if (!f) return show(out, "Choose an extract.", true);
+  const pass = document.getElementById("pass1").value;
+  if (pass && pass.length < 12) return show(out, "Use a passphrase of at least 12 characters.", true);
+  show(out, "Working (deriving the key can take a few seconds)…");
+  await new Promise(r => setTimeout(r, 20));
+  const fmt = document.getElementById("fmt").value;
+  const res = call({
+    op: "deidentify",
+    extract: await f.text(),
+    delimiter: f.name.toLowerCase().endsWith(".tsv") ? "\t" : ",",
+    key: await text(document.getElementById("key1").files[0]),
+    passphrase: pass || null,
+    as_of: document.getElementById("asof").value || null,
+    today: new Date().toISOString().slice(0, 10),
+    format: fmt,
+    drop_specialty_columns: document.getElementById("dropspec").checked,
+  });
+  if (!res.ok) return show(out, res.error, true);
+  save("crosswalk.cdqkey.json", res.key, "application/json");
+  save("deidentified." + fmt, res.output, fmt === "json" ? "application/json" : "text/csv");
+  const r = res.report;
+  show(out, `${r.patients} patients (${r.new_patients} new), ${r.events} events, as of ${r.as_of}. ` +
+    `Saved the de-identified file and the crosswalk${pass ? " (encrypted)" : " (NOT encrypted)"}. ` +
+    (r.columns_dropped.length ? `Columns dropped: ${r.columns_dropped.join(", ")}.` : ""));
+});
+
+document.getElementById("go2").addEventListener("click", async () => {
+  const out = document.getElementById("out2");
+  const f = document.getElementById("results").files[0];
+  const k = document.getElementById("key2").files[0];
+  if (!f || !k) return show(out, "Choose the results and the crosswalk.", true);
+  show(out, "Working…");
+  await new Promise(r => setTimeout(r, 20));
+  const isJson = f.name.toLowerCase().endsWith(".json");
+  const res = call({
+    op: "rematch",
+    input: await f.text(),
+    format: isJson ? "json" : "csv",
+    key: await k.text(),
+    passphrase: document.getElementById("pass2").value || null,
+  });
+  if (!res.ok) return show(out, res.error, true);
+  save("rematched." + (isJson ? "json" : "csv"), res.output, isJson ? "application/json" : "text/csv");
+  show(out, `${res.rows} rows: ${res.matched} matched, ${res.unknown} not in this crosswalk. The saved file holds MRNs: keep it in your environment.`);
+});
+
+load().catch(e => show(document.getElementById("out1"), "The tool failed to start: " + e, true));
+</script>
+</body>
+</html>
