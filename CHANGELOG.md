@@ -7,6 +7,13 @@ follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Appointment IDs: an `appointment_id` column (or `appointment`,
+  `appt_id`, `appointment_number`) is replaced by a random stand-in
+  (`apt_` + 32 lowercase hex digits) kept in the key file, the same ID
+  always getting the same stand-in; `appointment_status` (or
+  `appt_status`, `booking_status`) is kept as written. `rematch` adds the
+  original ID as `original_appointment_id`. Key files with appointments
+  are written as version 2; version 1 files still open.
 - `--keep <COLUMN>` on `deidentify` (repeatable, or comma-separated), and
   an *Other columns to keep* field on the browser page: copies columns the
   tool doesn't recognize unchanged, under their own names (extra columns

@@ -15,6 +15,11 @@
 //! columns named in [`Options::keep`], which are copied unchanged onto each
 //! event (never an identifier or date column: see [`keep_refusal`]).
 //!
+//! An appointment ID (`appointment_id`) is replaced by a random stand-in
+//! kept in the crosswalk (`apt_` + 32 hex digits; the same appointment ID
+//! always gets the same stand-in), and its status (`appointment_status`) is
+//! kept as it is.
+//!
 //! Dates become whole days from the patient's index date (the first event
 //! the first time the patient is seen; then kept in the crosswalk so
 //! later extracts use the same frame), with `as_of_day_offset` for the
@@ -58,6 +63,8 @@ enum Col {
     Pathway,
     Status,
     AssignedSince,
+    AppointmentId,
+    AppointmentStatus,
 }
 
 const ALIASES: &[(Col, &[&str])] = &[
@@ -226,6 +233,23 @@ const ALIASES: &[(Col, &[&str])] = &[
             "trigger_date",
         ],
     ),
+    // The appointment a row belongs to: replaced by a stand-in. Not an
+    // encounter or visit number: CDQ refuses those as account numbers.
+    (
+        Col::AppointmentId,
+        &[
+            "appointment_id",
+            "appointment",
+            "appt_id",
+            "appointment_number",
+        ],
+    ),
+    // Kept as it is (scheduled, completed, cancelled, rescheduled, no_show).
+    // Not `status`: that may be the pathway assignment's.
+    (
+        Col::AppointmentStatus,
+        &["appointment_status", "appt_status", "booking_status"],
+    ),
 ];
 
 fn norm(h: &str) -> String {
@@ -325,6 +349,8 @@ const EVENT_KEYS: &[&str] = &[
     "scheduled_day_offset",
     "communication_day_offset",
     "referral_day_offset",
+    "appointment_id",
+    "appointment_status",
 ];
 
 /// Other names the tool writes (JSON fields, CSV columns, and `mrn`, which
@@ -342,6 +368,7 @@ const OTHER_OUTPUT_KEYS: &[&str] = &[
     "open_sdoh_flags",
     "pathway_name",
     "mrn",
+    "original_appointment_id",
 ];
 
 /// Choices for a run.
@@ -375,6 +402,9 @@ pub fn keep_refusal(name: &str) -> Option<&'static str> {
     };
     if alias_of(&[Col::Mrn]) || sub(&["mrn", "medicalrecord", "socialsecurity"]) || has(&["ssn"]) {
         return Some("it holds a patient identifier (the tool replaces the patient ID with a pseudonym and drops other identifiers)");
+    }
+    if alias_of(&[Col::AppointmentId]) {
+        return Some("it holds appointment IDs (the tool replaces them with stand-ins; name the column appointment_id)");
     }
     if alias_of(&[Col::Dob]) || sub(&["birth"]) || has(&["dob"]) {
         return Some("it holds dates of birth (the tool turns them into ages)");
@@ -467,6 +497,8 @@ pub struct Report {
     pub rows: u64,
     pub patients: u64,
     pub new_patients: u64,
+    /// Appointment IDs seen for the first time (given a new stand-in).
+    pub new_appointments: u64,
     pub events: u64,
     pub rows_without_patient: u64,
     pub rows_without_date: u64,
@@ -715,11 +747,18 @@ pub fn deidentify_with(
             .unwrap_or(as_of);
         let (entry, is_new) = key.get_or_insert(mrn, first).map_err(DeidError::Key)?;
         report.new_patients += is_new as u64;
+        let entry = entry.clone();
         let index = entry.index_date;
         let off = |d: NaiveDate| (d - index).num_days();
         let mut events = Vec::with_capacity(p.events.len());
         for (date, scheduled, comm, referral, mut e) in std::mem::take(&mut p.events) {
             e.insert("day_offset".into(), json!(off(date)));
+            // The appointment ID read from the row becomes its stand-in.
+            if let Some(Value::String(raw)) = e.get("appointment_id").cloned() {
+                let (a, is_new) = key.appointment_or_insert(&raw).map_err(DeidError::Key)?;
+                e.insert("appointment_id".into(), json!(a.id));
+                report.new_appointments += is_new as u64;
+            }
             for (k, d) in [
                 ("scheduled_day_offset", scheduled),
                 ("communication_day_offset", comm),
@@ -867,6 +906,13 @@ fn push_event<'a>(
             e.insert(k.into(), json!(v));
         }
     }
+    // Replaced by its stand-in when the patient's events are written.
+    if let Some(v) = get(Col::AppointmentId) {
+        e.insert("appointment_id".into(), json!(v));
+    }
+    if let Some(v) = get(Col::AppointmentStatus) {
+        e.insert("appointment_status".into(), json!(v));
+    }
     if let Some(v) = get(Col::Result) {
         if keep_result(v) {
             e.insert("result_value".into(), json!(v));
@@ -947,6 +993,14 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
         } else {
             Vec::new()
         };
+    // The appointment columns, when any event has one.
+    let appointment: Vec<&str> = if events()
+        .any(|e| e.get("appointment_id").is_some() || e.get("appointment_status").is_some())
+    {
+        vec!["appointment_id", "appointment_status"]
+    } else {
+        Vec::new()
+    };
     const COLS: &[&str] = CSV_COLS;
     let mut kept: Vec<&str> = Vec::new();
     for e in events() {
@@ -967,6 +1021,7 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
         .copied()
         .chain(provider.iter().copied())
         .chain(COLS[split..].iter().copied())
+        .chain(appointment.iter().copied())
         .chain(kept.iter().copied())
         .collect();
     let mut w = csv::Writer::from_writer(Vec::new());
@@ -1026,6 +1081,7 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
                 s(a.get("assigned_since_day_offset")),
             ];
             row.splice(split..split, provider.iter().map(|k| s(e.get(*k))));
+            row.extend(appointment.iter().map(|k| s(e.get(*k))));
             row.extend(kept.iter().map(|k| s(e.get(*k))));
             w.write_record(&row)
                 .map_err(|e| DeidError::Csv(e.to_string()))?;

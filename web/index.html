@@ -128,6 +128,7 @@ document.getElementById("go1").addEventListener("click", async () => {
   save("deidentified." + fmt, res.output, fmt === "json" ? "application/json" : "text/csv");
   const r = res.report;
   show(out, `${r.patients} patients (${r.new_patients} new), ${r.events} events, as of ${r.as_of}. ` +
+    (r.new_appointments ? `${r.new_appointments} new appointment IDs replaced by stand-ins. ` : "") +
     `Saved the de-identified file and the crosswalk${pass ? " (encrypted)" : " (NOT encrypted)"}. ` +
     (r.columns_dropped.length ? `Columns dropped: ${r.columns_dropped.join(", ")}.` : ""));
   if (res.warning) {

@@ -1,5 +1,12 @@
-//! The crosswalk (key file): pseudonym → MRN and index date. It stays with
-//! the client and is never sent to Preact.
+//! The crosswalk (key file): pseudonym → MRN and index date, and
+//! appointment stand-in → appointment ID. It stays with the client and is
+//! never sent to Preact.
+//!
+//! An appointment ID is replaced the same way: 128 random bits written as
+//! `apt_` + 32 hex digits, the same appointment ID always getting the same
+//! stand-in. Files written before appointment IDs (or with none) keep the
+//! version 1 layout, a list of patients; with appointments the file is
+//! version 2, `{"entries": [...], "appointments": [...]}`.
 //!
 //! A pseudonym is 128 bits from the operating system's CSPRNG, written as
 //! `pid_` + 32 hex digits. It is not derived from the MRN or anything else
@@ -35,11 +42,23 @@ pub struct Entry {
     pub index_date: NaiveDate,
 }
 
+/// One appointment: its stand-in and the client's appointment ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppointmentEntry {
+    /// The stand-in sent to CDQ (`apt_` + 32 hex digits).
+    pub id: String,
+    /// The client's appointment ID, never sent.
+    pub appointment_id: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Crosswalk {
     entries: Vec<Entry>,
     by_mrn: HashMap<String, usize>,
     by_id: HashMap<String, usize>,
+    appointments: Vec<AppointmentEntry>,
+    apt_by_source: HashMap<String, usize>,
+    apt_by_id: HashMap<String, usize>,
 }
 
 #[derive(Debug)]
@@ -73,10 +92,20 @@ impl std::error::Error for KeyError {}
 
 /// 128 random bits from the OS CSPRNG as `pid_` + 32 hex digits.
 pub fn new_pseudonym() -> Result<String, KeyError> {
+    random_id("pid_")
+}
+
+/// 128 random bits from the OS CSPRNG as `apt_` + 32 hex digits: an
+/// appointment ID's stand-in, the format CDQ's PHI gate accepts.
+pub fn new_appointment_pseudonym() -> Result<String, KeyError> {
+    random_id("apt_")
+}
+
+fn random_id(prefix: &str) -> Result<String, KeyError> {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).map_err(|_| KeyError::Random)?;
     let mut s = String::with_capacity(36);
-    s.push_str("pid_");
+    s.push_str(prefix);
     for x in b {
         s.push_str(&format!("{x:02x}"));
     }
@@ -130,6 +159,44 @@ impl Crosswalk {
         Ok((self.entries.last().expect("just pushed"), true))
     }
 
+    pub fn appointments(&self) -> &[AppointmentEntry] {
+        &self.appointments
+    }
+
+    fn push_appointment(&mut self, a: AppointmentEntry) {
+        let n = self.appointments.len();
+        self.apt_by_source.insert(a.appointment_id.clone(), n);
+        self.apt_by_id.insert(a.id.clone(), n);
+        self.appointments.push(a);
+    }
+
+    /// The appointment's stand-in, made the first time the appointment ID
+    /// is seen. Returns it and whether it is new.
+    pub fn appointment_or_insert(
+        &mut self,
+        appointment_id: &str,
+    ) -> Result<(&AppointmentEntry, bool), KeyError> {
+        if let Some(&i) = self.apt_by_source.get(appointment_id) {
+            return Ok((&self.appointments[i], false));
+        }
+        let id = loop {
+            let id = new_appointment_pseudonym()?;
+            if !self.apt_by_id.contains_key(&id) {
+                break id;
+            }
+        };
+        self.push_appointment(AppointmentEntry {
+            id,
+            appointment_id: appointment_id.to_string(),
+        });
+        Ok((self.appointments.last().expect("just pushed"), true))
+    }
+
+    /// The appointment a stand-in stands for.
+    pub fn appointment_by_id(&self, id: &str) -> Option<&AppointmentEntry> {
+        self.apt_by_id.get(id).map(|&i| &self.appointments[i])
+    }
+
     pub fn by_mrn(&self, mrn: &str) -> Option<&Entry> {
         self.by_mrn.get(mrn).map(|&i| &self.entries[i])
     }
@@ -140,6 +207,47 @@ impl Crosswalk {
 
     fn entries_json(&self) -> Value {
         json!(self.entries)
+    }
+
+    /// The file's version: 1 (patients only) unless it holds appointments.
+    fn version(&self) -> u32 {
+        if self.appointments.is_empty() {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// What is stored (in the clear, or encrypted): the patient list
+    /// (version 1), or patients and appointments (version 2).
+    fn body_json(&self) -> Value {
+        if self.appointments.is_empty() {
+            self.entries_json()
+        } else {
+            json!({"entries": self.entries, "appointments": self.appointments})
+        }
+    }
+
+    /// [`Self::body_json`] read back: a list (version 1) or an object.
+    fn from_body(v: Value) -> Result<Self, KeyError> {
+        match v {
+            Value::Object(mut o) => {
+                let mut c = Self::from_entries(o.remove("entries").unwrap_or(Value::Null))?;
+                let apts: Vec<AppointmentEntry> =
+                    serde_json::from_value(o.remove("appointments").unwrap_or(json!([])))
+                        .map_err(|e| KeyError::Format(e.to_string()))?;
+                for a in apts {
+                    if c.apt_by_source.contains_key(&a.appointment_id)
+                        || c.apt_by_id.contains_key(&a.id)
+                    {
+                        return Err(KeyError::Format("an appointment appears twice".into()));
+                    }
+                    c.push_appointment(a);
+                }
+                Ok(c)
+            }
+            v => Self::from_entries(v),
+        }
     }
 
     fn from_entries(v: Value) -> Result<Self, KeyError> {
@@ -158,10 +266,14 @@ impl Crosswalk {
     /// The file's bytes: encrypted with `passphrase` when given.
     pub fn to_bytes(&self, passphrase: Option<&str>) -> Result<Vec<u8>, KeyError> {
         let body = match passphrase {
-            None => json!({"format": FORMAT, "version": 1, "encryption": "none",
-                           "entries": self.entries_json()}),
+            None if self.appointments.is_empty() => {
+                json!({"format": FORMAT, "version": 1, "encryption": "none",
+                       "entries": self.entries_json()})
+            }
+            None => json!({"format": FORMAT, "version": 2, "encryption": "none",
+                           "entries": self.entries_json(), "appointments": self.appointments}),
             Some(pass) => {
-                let plain = Zeroizing::new(serde_json::to_vec(&self.entries_json()).expect("json"));
+                let plain = Zeroizing::new(serde_json::to_vec(&self.body_json()).expect("json"));
                 let mut salt = [0u8; 16];
                 let mut nonce = [0u8; 12];
                 getrandom::getrandom(&mut salt).map_err(|_| KeyError::Random)?;
@@ -172,7 +284,7 @@ impl Crosswalk {
                 let ct = cipher
                     .encrypt(Nonce::from_slice(&nonce), plain.as_slice())
                     .map_err(|_| KeyError::Random)?;
-                json!({"format": FORMAT, "version": 1, "encryption": "aes-256-gcm",
+                json!({"format": FORMAT, "version": self.version(), "encryption": "aes-256-gcm",
                        "kdf": {"name": "argon2id", "m_kib": kdf.m_kib, "t": kdf.t, "p": kdf.p,
                                "salt": B64.encode(salt)},
                        "nonce": B64.encode(nonce), "ciphertext": B64.encode(ct)})
@@ -199,7 +311,13 @@ impl Crosswalk {
             return Err(KeyError::Format("missing format marker".into()));
         }
         match v.get("encryption").and_then(Value::as_str) {
-            Some("none") => Self::from_entries(v.get("entries").cloned().unwrap_or(Value::Null)),
+            Some("none") => {
+                let entries = v.get("entries").cloned().unwrap_or(Value::Null);
+                Self::from_body(match v.get("appointments") {
+                    Some(a) => json!({"entries": entries, "appointments": a}),
+                    None => entries,
+                })
+            }
             Some("aes-256-gcm") => {
                 let pass = passphrase.ok_or(KeyError::NeedPassphrase)?;
                 let field = |k: &str| {
@@ -233,9 +351,9 @@ impl Crosswalk {
                         .decrypt(Nonce::from_slice(&nonce), field("ciphertext")?.as_slice())
                         .map_err(|_| KeyError::Decrypt)?,
                 );
-                let entries: Value =
+                let body: Value =
                     serde_json::from_slice(&plain).map_err(|e| KeyError::Format(e.to_string()))?;
-                Self::from_entries(entries)
+                Self::from_body(body)
             }
             _ => Err(KeyError::Format("unknown encryption".into())),
         }
@@ -307,6 +425,37 @@ mod tests {
         let mut other = Crosswalk::new();
         let (b, _) = other.get_or_insert("SYN-0001", d()).unwrap();
         assert_ne!(b.id, a.id);
+    }
+
+    #[test]
+    fn appointments_keep_their_stand_in_and_round_trip() {
+        let mut c = Crosswalk::new();
+        c.get_or_insert("SYN-0001", d()).unwrap();
+        let (a, new_a) = c.appointment_or_insert("APPT-77").unwrap();
+        let a = a.clone();
+        assert!(new_a);
+        assert_eq!(a.id.len(), 36);
+        assert!(a.id.starts_with("apt_"));
+        assert!(a.id[4..]
+            .bytes()
+            .all(|x| x.is_ascii_digit() || (b'a'..=b'f').contains(&x)));
+        let (again, new_again) = c.appointment_or_insert("APPT-77").unwrap();
+        assert!(!new_again);
+        assert_eq!(again, &a);
+        assert_eq!(
+            c.appointment_by_id(&a.id).unwrap().appointment_id,
+            "APPT-77"
+        );
+        for pass in [None, Some("correct horse")] {
+            let bytes = c.to_bytes(pass).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("APPT-77") || pass.is_none());
+            assert_eq!(Crosswalk::from_bytes(&bytes, pass).unwrap(), c);
+        }
+        // Without appointments the file stays version 1.
+        let mut v1 = Crosswalk::new();
+        v1.get_or_insert("SYN-0002", d()).unwrap();
+        let text = String::from_utf8(v1.to_bytes(None).unwrap()).unwrap();
+        assert!(text.contains("\"version\": 1"));
     }
 
     #[test]

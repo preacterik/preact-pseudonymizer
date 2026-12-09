@@ -372,6 +372,8 @@ the old key file).
 |---|---|
 | `mrn`, `medical_record_number`, `patient_id`, `patient`, `person_id`, `id` | `patient_id`: `pid_` + 32 lowercase hex digits (128 random bits). The same MRN gets the same pseudonym whenever you reuse the same key file. |
 | `event_date` (or `date`, `service_date`, `encounter_date`, `date_of_service`), `scheduled_date`, `communication_date`, `referral_date`, `assigned_since` | `day_offset`, `scheduled_day_offset`, `communication_day_offset`, `referral_day_offset`, `assigned_since_day_offset`: whole days from the patient's index date (the patient's first event the first time the patient is seen, then kept in the key file so later extracts use the same frame). |
+| `appointment_id` (or `appointment`, `appt_id`, `appointment_number`) | `appointment_id`: `apt_` + 32 lowercase hex digits (128 random bits), kept in the key file. The same appointment ID always gets the same stand-in, like MRNs. Optional: it tells CDQ which rows are the same booked visit or surgery. |
+| `appointment_status` (or `appt_status`, `booking_status`) | Kept as written (`scheduled`, `completed`, `cancelled`, `rescheduled`, `no_show`). |
 | the extract date (`--as-of`; default: the latest event on or before today) | `as_of_day_offset` per patient, and `index_year` (the year of the index date). |
 | `date_of_birth` (or `dob`, `birth_date`), or `patient_age` | `patient_age` in whole years on the extract date; `"90+"` from 90. |
 | `event_type`, `event_code`, `event_code_system`, `encounter_type`, `plan_type`, `sex`, problem list, social-needs flags, assigned pathway and status | Kept as they are. |
@@ -431,7 +433,10 @@ next to it. Pseudonyms not in the key file are left unchanged and counted.
 ## The key file (crosswalk) and passphrase
 
 The key file is JSON (`"format": "cdq-crosswalk"`) holding one entry per
-patient: `{id, mrn, index_date}`.
+patient: `{id, mrn, index_date}`, and, when the extract has an
+`appointment_id` column, one entry per appointment: `{id, appointment_id}`
+(file version 2; key files without appointments stay version 1, and both
+versions open in this release).
 
 - **Encrypted (default):** AES-256-GCM with a key derived from your
   passphrase by Argon2id (64 MiB memory, 3 passes, 1 lane, 16-byte random
@@ -508,10 +513,19 @@ from Preact Health. With CDQ:
   specialty-based checks then have less to go on.
 - **The evaluation date.** Without `--as-of`, the tool uses the latest
   event date on or before today, as CDQ itself would choose.
+- **Appointment IDs (optional).** Add `appointment_id` and
+  `appointment_status` to booked visits and surgeries, and CDQ follows
+  cancellations and moved dates: rows with the same appointment ID are one
+  appointment, the latest row wins, a cancelled one is dropped and a moved
+  one counts on its new date. CDQ's PHI screen accepts only the tool's
+  stand-ins (`apt_` followed by exactly 32 lowercase hex digits) and
+  refuses raw appointment IDs. Don't send encounter or visit numbers under
+  another name: CDQ refuses those as account numbers.
 - **Re-matching CDQ results.** Save CDQ's output (an API response as
   `.json`, or a CSV download) and run `rematch` on it with the same key
   file, or use box 2 of the browser page. Rows get an `mrn` and calendar
-  dates next to each day offset.
+  dates next to each day offset, and an `original_appointment_id` next to
+  each appointment stand-in.
 - **Kept columns** (`--keep`) reach CDQ as extra event fields or CSV
   columns. Only keep a column CDQ has asked for, and only after checking
   it holds no identifiers.

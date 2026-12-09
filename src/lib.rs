@@ -14,7 +14,9 @@ pub mod rematch;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use crosswalk::{new_pseudonym, Crosswalk, Entry, KeyError};
+pub use crosswalk::{
+    new_appointment_pseudonym, new_pseudonym, AppointmentEntry, Crosswalk, Entry, KeyError,
+};
 pub use deid::{
     deidentify, deidentify_with, keep_refusal, keep_warning, to_csv, DeidError, Options, Report,
 };

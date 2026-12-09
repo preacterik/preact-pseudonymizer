@@ -114,3 +114,74 @@ fn extract_is_de_identified_and_rematched() {
     assert!(text.starts_with("patient_id,mrn,step_name,actual_day_offset,actual_date,status\n"));
     assert!(text.contains(&format!("{id0},SYN-0001,HbA1c,15,2025-01-25,COMPLETE")));
 }
+
+#[test]
+fn appointment_ids_get_stand_ins_and_come_back() {
+    let extract = "\
+mrn,event_type,event_date,event_code,scheduled_date,Appt ID,appointment_status
+SYN-0001,procedure,2025-01-05,27447,2025-03-01,APPT-1001,scheduled
+SYN-0001,procedure,2025-01-20,27447,2025-03-15,APPT-1001,rescheduled
+SYN-0001,encounter,2025-02-01,99213,,APPT-1002,completed
+SYN-0002,procedure,2025-01-07,66984,2025-02-10,APPT-2001,cancelled
+";
+    let mut key = Crosswalk::new();
+    let out = deidentify(
+        extract.as_bytes(),
+        b',',
+        &mut key,
+        Some(d("2025-06-30")),
+        d("2026-01-01"),
+    )
+    .unwrap();
+    assert_eq!(out.report.new_appointments, 3);
+    let json = serde_json::to_string(&out.request).unwrap();
+    let csv = String::from_utf8(to_csv(&out.request).unwrap()).unwrap();
+    for text in [&json, &csv] {
+        assert!(
+            !text.contains("APPT-"),
+            "an appointment ID left in the output"
+        );
+    }
+    let ev = &out.request["patients"][0]["events"];
+    let a0 = ev[0]["appointment_id"].as_str().unwrap();
+    assert!(a0.starts_with("apt_") && a0.len() == 36);
+    // The same appointment, the same stand-in; another, another.
+    assert_eq!(ev[1]["appointment_id"], a0);
+    assert_ne!(ev[2]["appointment_id"], a0);
+    // Statuses pass through as written.
+    assert_eq!(ev[1]["appointment_status"], "rescheduled");
+    assert_eq!(
+        out.request["patients"][1]["events"][0]["appointment_status"],
+        "cancelled"
+    );
+    assert!(csv
+        .lines()
+        .next()
+        .unwrap()
+        .ends_with(",appointment_id,appointment_status"));
+
+    // The key keeps the stand-ins: a later extract reuses them.
+    let bytes = key.to_bytes(Some("synthetic test passphrase")).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("APPT-"));
+    let mut again = Crosswalk::from_bytes(&bytes, Some("synthetic test passphrase")).unwrap();
+    let later = "mrn,event_type,event_date,event_code,appointment_id\nSYN-0001,encounter,2025-02-01,99213,APPT-1002\n";
+    let out2 = deidentify(later.as_bytes(), b',', &mut again, None, d("2026-01-01")).unwrap();
+    assert_eq!(
+        out2.request["patients"][0]["events"][0]["appointment_id"],
+        ev[2]["appointment_id"]
+    );
+    assert_eq!(out2.report.new_appointments, 0);
+
+    // Re-matching restores the original IDs, in JSON and CSV.
+    let mut response = json!({"rows": [{"patient_id": out.request["patients"][0]["patient_id"],
+                                          "appointment_id": a0}]});
+    rematch_json(&mut response, &again);
+    assert_eq!(response["rows"][0]["original_appointment_id"], "APPT-1001");
+    assert_eq!(response["rows"][0]["mrn"], "SYN-0001");
+    let (bytes, _) = rematch_csv(csv.as_bytes(), &again).unwrap();
+    let back = String::from_utf8(bytes).unwrap();
+    assert!(back.contains("appointment_id,original_appointment_id,appointment_status"));
+    for orig in ["APPT-1001", "APPT-1002", "APPT-2001"] {
+        assert!(back.contains(orig), "{orig} not restored");
+    }
+}
