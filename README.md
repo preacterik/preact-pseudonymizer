@@ -80,7 +80,7 @@ send anything anywhere (its built-in security policy blocks every network
 connection, and you can unplug or switch off Wi-Fi to see for yourself).
 
 > **Releases are not published yet.** Downloads will be at
-> <https://github.com/preacterik/cdq-pseudonym/releases/latest>. Until then,
+> <https://github.com/preacterik/preact-pseudonymizer/releases/latest>. Until then,
 > ask your IT team to build the page
 > ([Build from source](#build-from-source-for-it-teams)).
 
@@ -149,7 +149,7 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
 ## Quick start: command line (Windows, macOS, Linux)
 
 > **Releases are not published yet.** Downloads will be at
-> <https://github.com/preacterik/cdq-pseudonym/releases/latest>. File names
+> <https://github.com/preacterik/preact-pseudonymizer/releases/latest>. File names
 > below may change with the first release.
 
 ### Windows
@@ -581,7 +581,7 @@ installed, download the file and its `.sigstore.json` bundle, then:
 ```bash
 cosign verify-blob cdq-pseudonym.html \
   --bundle cdq-pseudonym.html.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/preacterik/cdq-pseudonym/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-identity-regexp '^https://github.com/preacterik/preact-pseudonymizer/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
