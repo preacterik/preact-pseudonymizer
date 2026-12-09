@@ -6,6 +6,8 @@
 //! CSV (a CDQ download, or any table with a `patient_id` column): the same,
 //! column by column; an `mrn` column is added after `patient_id`.
 //! Pseudonyms not in the crosswalk are left as they are and counted.
+//! An `appointment_id` stand-in in the crosswalk gets the original
+//! appointment ID back, as `original_appointment_id` next to it.
 
 use chrono::{Days, NaiveDate};
 use serde_json::{Map, Value};
@@ -35,7 +37,33 @@ fn add(index: NaiveDate, off: i64) -> Option<NaiveDate> {
     }
 }
 
+/// The name of the column (or field) re-matching adds after
+/// `appointment_id`.
+pub const ORIGINAL_APPOINTMENT_ID: &str = "original_appointment_id";
+
+/// An object's `appointment_id` stand-in: its original added after it.
+fn appointment(o: &mut Map<String, Value>, key: &Crosswalk) {
+    let Some(a) = o
+        .get("appointment_id")
+        .and_then(Value::as_str)
+        .and_then(|id| key.appointment_by_id(id.trim()))
+    else {
+        return;
+    };
+    let original = Value::String(a.appointment_id.clone());
+    let mut out = Map::with_capacity(o.len() + 1);
+    for (k, v) in std::mem::take(o) {
+        let is_apt = k == "appointment_id";
+        out.insert(k, v);
+        if is_apt {
+            out.insert(ORIGINAL_APPOINTMENT_ID.into(), original.clone());
+        }
+    }
+    *o = out;
+}
+
 fn row(o: &mut Map<String, Value>, key: &Crosswalk, r: &mut Rematched) {
+    appointment(o, key);
     let Some(id) = o.get("patient_id").and_then(Value::as_str) else {
         return;
     };
@@ -93,6 +121,9 @@ pub fn rematch_csv(input: &[u8], key: &Crosswalk) -> Result<(Vec<u8>, Rematched)
         if h == "patient_id" {
             out_headers.push("mrn".into());
         }
+        if h == "appointment_id" {
+            out_headers.push(ORIGINAL_APPOINTMENT_ID.into());
+        }
         if let Some(n) = date_name(h) {
             out_headers.push(n);
         }
@@ -116,6 +147,13 @@ pub fn rematch_csv(input: &[u8], key: &Crosswalk) -> Result<(Vec<u8>, Rematched)
             row.push(cell.to_string());
             if h == "patient_id" {
                 row.push(entry.map(|e| e.mrn.clone()).unwrap_or_default());
+            }
+            if h == "appointment_id" {
+                row.push(
+                    key.appointment_by_id(cell.trim())
+                        .map(|a| a.appointment_id.clone())
+                        .unwrap_or_default(),
+                );
             }
             if date_name(h).is_some() {
                 let d = entry

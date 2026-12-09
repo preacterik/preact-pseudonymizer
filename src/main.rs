@@ -185,6 +185,12 @@ fn run(cli: Cli) -> Result<()> {
                 "{} rows, {} patients ({} new), {} events, evaluated as of {}.",
                 r.rows, r.patients, r.new_patients, r.events, r.as_of
             );
+            if r.new_appointments > 0 {
+                eprintln!(
+                    "{} new appointment IDs replaced by stand-ins.",
+                    r.new_appointments
+                );
+            }
             eprintln!(
                 "Left out: {} rows without a patient, {} without a date, {} unreadable dates, {} free-text results, {} unreadable assignment dates.",
                 r.rows_without_patient, r.rows_without_date, r.rows_bad_date, r.results_dropped, r.assigned_since_unreadable
