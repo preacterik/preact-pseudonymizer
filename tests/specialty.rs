@@ -89,6 +89,7 @@ fn provider_column_is_never_read_as_provider_type() {
 fn drop_option_leaves_the_columns_out() {
     let (req, r, csv) = run(Options {
         drop_specialty_columns: true,
+        ..Options::default()
     });
     for p in req["patients"].as_array().unwrap() {
         for e in p["events"].as_array().unwrap() {

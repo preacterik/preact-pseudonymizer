@@ -1,5 +1,6 @@
-//! De-identify a client extract for CDQ: one row per clinical event, as
-//! the CDQ upload reads it (CDQ API guide, "Upload ↔ API field mapping").
+//! De-identify an event-level health data extract: one row per clinical
+//! event. The output follows the CDQ upload format (CDQ API guide, "Upload
+//! ↔ API field mapping").
 //!
 //! Kept, with the patient ID replaced by its pseudonym and dates by day
 //! offsets: event type, code, code system, encounter type, short results,
@@ -9,8 +10,10 @@
 //! left out with [`Options::drop_specialty_columns`]). Turned into an age:
 //! date of birth. Dropped: every other column
 //! (names, addresses, phone numbers, a column named `provider`, which
-//! usually holds clinicians' names, NPIs, notes and anything unrecognised),
-//! and results that look like free text or hold an identifier.
+//! usually holds clinicians' names, NPIs, notes and anything unrecognized),
+//! and results that look like free text or hold an identifier, except
+//! columns named in [`Options::keep`], which are copied unchanged onto each
+//! event (never an identifier or date column: see [`keep_refusal`]).
 //!
 //! Dates become whole days from the patient's index date (the first event
 //! the first time the patient is seen; then kept in the crosswalk so
@@ -307,12 +310,155 @@ const PROVIDER_COLS: [(Col, &str); 4] = [
     (Col::ReferredToSpecialty, "referred_to_specialty"),
 ];
 
+/// The fields a de-identified event can have (besides kept columns).
+const EVENT_KEYS: &[&str] = &[
+    "event_type",
+    "day_offset",
+    "event_code",
+    "event_code_system",
+    "encounter_type",
+    "provider_type",
+    "specialty",
+    "department",
+    "referred_to_specialty",
+    "result_value",
+    "scheduled_day_offset",
+    "communication_day_offset",
+    "referral_day_offset",
+];
+
+/// Other names the tool writes (JSON fields, CSV columns, and `mrn`, which
+/// re-matching adds); a kept column can't take one of them.
+const OTHER_OUTPUT_KEYS: &[&str] = &[
+    "client_id",
+    "pathway_ids",
+    "patients",
+    "patient_id",
+    "index_year",
+    "as_of_day_offset",
+    "patient_context",
+    "prior_assignments",
+    "events",
+    "open_sdoh_flags",
+    "pathway_name",
+    "mrn",
+];
+
 /// Choices for a run.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Leave out provider type, specialty, department and referred-to
     /// specialty altogether (default: keep them as they are).
     pub drop_specialty_columns: bool,
+    /// Columns the tool doesn't recognize to copy unchanged onto each
+    /// event, under their own names (matched like every column name). The
+    /// run fails if one is missing from the extract, or is an identifier or
+    /// date column ([`keep_refusal`]).
+    pub keep: Vec<String>,
+}
+
+/// Why a column can't be kept with [`Options::keep`], or `None` if it can.
+/// `name` is matched like every column name: case-insensitively, with
+/// spaces, dots and dashes read as underscores. This only reads the name;
+/// a kept column whose values look like dates is refused while reading the
+/// extract.
+pub fn keep_refusal(name: &str) -> Option<&'static str> {
+    let n = norm(name);
+    let t: Vec<&str> = n.split('_').filter(|s| !s.is_empty()).collect();
+    let c: String = t.concat();
+    let has = |ws: &[&str]| ws.iter().any(|w| t.contains(w));
+    let sub = |ws: &[&str]| ws.iter().any(|w| c.contains(w));
+    let alias_of = |cols: &[Col]| {
+        ALIASES
+            .iter()
+            .any(|(col, a)| cols.contains(col) && a.contains(&n.as_str()))
+    };
+    if alias_of(&[Col::Mrn]) || sub(&["mrn", "medicalrecord", "socialsecurity"]) || has(&["ssn"]) {
+        return Some("it holds a patient identifier (the tool replaces the patient ID with a pseudonym and drops other identifiers)");
+    }
+    if alias_of(&[Col::Dob]) || sub(&["birth"]) || has(&["dob"]) {
+        return Some("it holds dates of birth (the tool turns them into ages)");
+    }
+    if alias_of(&[
+        Col::EventDate,
+        Col::Scheduled,
+        Col::Communication,
+        Col::Referral,
+        Col::AssignedSince,
+    ]) || sub(&["date", "timestamp"])
+        || has(&["dt", "dttm"])
+    {
+        return Some("it holds dates (the tool turns dates into day offsets or drops them)");
+    }
+    if n == "provider" {
+        return Some("a column named provider usually holds clinicians' names");
+    }
+    if n == "name"
+        || has(&["fname", "lname"])
+        || sub(&[
+            "firstname",
+            "lastname",
+            "middlename",
+            "fullname",
+            "surname",
+            "givenname",
+            "familyname",
+            "maidenname",
+            "nickname",
+        ])
+        || (sub(&["name"])
+            && sub(&[
+                "patient",
+                "provider",
+                "physician",
+                "doctor",
+                "clinician",
+                "attending",
+                "member",
+                "person",
+                "contact",
+                "guarantor",
+                "subscriber",
+                "guardian",
+                "mother",
+                "father",
+                "emergency",
+                "preferred",
+                "legal",
+                "referring",
+                "ordering",
+                "rendering",
+                "nurse",
+                "pcp",
+            ]))
+    {
+        return Some("it holds names");
+    }
+    if sub(&["address", "street", "zip", "postal", "postcode"])
+        || has(&["addr", "addr1", "addr2", "city", "county"])
+    {
+        return Some("it holds addresses or parts of them");
+    }
+    if sub(&["phone", "fax"]) || has(&["mobile", "cell", "tel"]) {
+        return Some("it holds phone or fax numbers");
+    }
+    if sub(&["email"]) || has(&["mail"]) {
+        return Some("it holds email addresses");
+    }
+    if sub(&["npi"]) {
+        return Some("it holds NPI numbers");
+    }
+    if ALIASES.iter().any(|(_, a)| a.contains(&n.as_str())) {
+        return Some("the tool already reads a column of this name (see the column table in the README); --keep is only for columns it doesn't recognize");
+    }
+    if EVENT_KEYS.contains(&n.as_str())
+        || OTHER_OUTPUT_KEYS.contains(&n.as_str())
+        || CSV_COLS.contains(&n.as_str())
+        || n.ends_with("_day_offset")
+    {
+        return Some("the tool writes a field of this name");
+    }
+    None
 }
 
 /// What the run did, in counts (no values).
@@ -329,6 +475,9 @@ pub struct Report {
     pub assigned_since_unreadable: u64,
     /// Column names dropped (never their values).
     pub columns_dropped: Vec<String>,
+    /// Column names copied unchanged ([`Options::keep`]), as written in the
+    /// extract.
+    pub columns_kept: Vec<String>,
     pub as_of: String,
 }
 
@@ -338,6 +487,10 @@ pub enum DeidError {
     Csv(String),
     Key(KeyError),
     NoDates,
+    /// A column [`Options::keep`] can't keep: (name, why).
+    KeepRefused(String, String),
+    /// A column [`Options::keep`] names that the extract doesn't have.
+    KeepMissing(String),
 }
 
 impl std::fmt::Display for DeidError {
@@ -347,6 +500,13 @@ impl std::fmt::Display for DeidError {
             DeidError::Csv(m) => write!(f, "the extract couldn't be read: {m}"),
             DeidError::Key(e) => write!(f, "{e}"),
             DeidError::NoDates => write!(f, "no readable event dates: give --as-of"),
+            DeidError::KeepRefused(c, why) => write!(f, "can't keep the column \"{c}\": {why}"),
+            DeidError::KeepMissing(c) => {
+                write!(
+                    f,
+                    "can't keep the column \"{c}\": the extract has no column of that name"
+                )
+            }
         }
     }
 }
@@ -389,7 +549,7 @@ pub fn deidentify(
 }
 
 /// Which column holds each role.
-fn columns(headers: &[String], options: Options) -> HashMap<Col, usize> {
+fn columns(headers: &[String], options: &Options) -> HashMap<Col, usize> {
     let normed: Vec<String> = headers.iter().map(|h| norm(h)).collect();
     let mut idx: HashMap<Col, usize> = HashMap::new();
     for (col, aliases) in ALIASES {
@@ -425,9 +585,15 @@ pub fn deidentify_with(
         .iter()
         .map(String::from)
         .collect();
-    let idx = columns(&headers, options);
-    let used: Vec<usize> = idx.values().copied().collect();
+    let idx = columns(&headers, &options);
+    let kept = kept_columns(&headers, &options.keep)?;
+    let used: Vec<usize> = idx
+        .values()
+        .copied()
+        .chain(kept.iter().map(|(i, _)| *i))
+        .collect();
     let mut report = Report {
+        columns_kept: kept.iter().map(|(_, h)| h.clone()).collect(),
         columns_dropped: headers
             .iter()
             .enumerate()
@@ -450,6 +616,17 @@ pub fn deidentify_with(
     for rec in rdr.records() {
         let rec = rec.map_err(|e| DeidError::Csv(e.to_string()))?;
         report.rows += 1;
+        for (i, h) in &kept {
+            if rec
+                .get(*i)
+                .is_some_and(|v| !is_na(v) && parse_date(v).is_some())
+            {
+                return Err(DeidError::KeepRefused(
+                    h.clone(),
+                    format!("it holds dates (row {} has one)", report.rows),
+                ));
+            }
+        }
         let get = |c: Col| {
             idx.get(&c)
                 .and_then(|&i| rec.get(i))
@@ -491,7 +668,7 @@ pub fn deidentify_with(
             }
             // A booking dated only by its scheduled date.
             if let Some(Some(s)) = scheduled {
-                push_event(p, s, Some(s), &get, &mut report);
+                push_event(p, s, Some(s), &get, &kept, &rec, &mut report);
             } else {
                 report.rows_bad_date += 1;
             }
@@ -510,7 +687,7 @@ pub fn deidentify_with(
                 continue;
             }
         };
-        push_event(p, date.0, date.1, &get, &mut report);
+        push_event(p, date.0, date.1, &get, &kept, &rec, &mut report);
     }
 
     let as_of = match as_of {
@@ -641,11 +818,34 @@ pub fn deidentify_with(
     })
 }
 
+/// The columns to keep: (index, name as written), in the order given.
+fn kept_columns(headers: &[String], keep: &[String]) -> Result<Vec<(usize, String)>, DeidError> {
+    let normed: Vec<String> = headers.iter().map(|h| norm(h)).collect();
+    let mut kept: Vec<(usize, String)> = Vec::new();
+    for k in keep.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
+        if let Some(why) = keep_refusal(k) {
+            return Err(DeidError::KeepRefused(k.to_string(), why.into()));
+        }
+        let i = normed
+            .iter()
+            .position(|h| *h == norm(k))
+            .ok_or_else(|| DeidError::KeepMissing(k.to_string()))?;
+        if !kept.iter().any(|(j, _)| *j == i) {
+            let name = headers[i].trim_start_matches('\u{feff}').trim().to_string();
+            kept.push((i, name));
+        }
+    }
+    Ok(kept)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_event<'a>(
     p: &mut Patient,
     date: NaiveDate,
     scheduled: Option<NaiveDate>,
     get: &impl Fn(Col) -> Option<&'a str>,
+    kept: &[(usize, String)],
+    rec: &csv::StringRecord,
     report: &mut Report,
 ) {
     let mut e = Map::new();
@@ -684,14 +884,55 @@ fn push_event<'a>(
         },
         None => None,
     };
+    // Every event carries every kept column, as written ("" when the row
+    // has no value), so the CSV columns come out in the order given.
+    for (i, name) in kept {
+        e.insert(name.clone(), json!(rec.get(*i).unwrap_or("")));
+    }
     let comm = date_of(Col::Communication, report);
     let referral = date_of(Col::Referral, report);
     p.events.push((date, scheduled, comm, referral, e));
 }
 
+/// The CSV columns, besides the provider and kept columns.
+const CSV_COLS: &[&str] = &[
+    "patient_id",
+    "index_year",
+    "as_of_day_offset",
+    "event_type",
+    "day_offset",
+    "event_code",
+    "event_code_system",
+    "encounter_type",
+    "result_value",
+    "scheduled_day_offset",
+    "communication_day_offset",
+    "referral_day_offset",
+    "patient_age",
+    "patient_sex",
+    "plan_type",
+    "active_diagnoses",
+    "sdoh_food_insecurity",
+    "sdoh_housing_instability",
+    "sdoh_transportation",
+    "sdoh_social_isolation",
+    "sdoh_financial_strain",
+    "assigned_pathway",
+    "assignment_status",
+    "assigned_since_day_offset",
+];
+
+/// The warning for kept columns, shown on every run that keeps any.
+pub fn keep_warning(kept: &[String]) -> String {
+    format!(
+        "Warning: columns kept as is: {}. They are copied unchanged, not de-identified: make sure they hold no identifiers (names, IDs, dates, addresses, contact details or free text).",
+        kept.join(", ")
+    )
+}
+
 /// The de-identified request as CSV rows (one per event, patient columns
-/// repeated), for an upload once CDQ uploads take day offsets. The provider
-/// columns are left out when no event has any of them.
+/// repeated). The provider columns are left out when no event has any of
+/// them; kept columns (any other event field) come last.
 pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
     let events = || {
         request["patients"]
@@ -706,32 +947,15 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
         } else {
             Vec::new()
         };
-    const COLS: &[&str] = &[
-        "patient_id",
-        "index_year",
-        "as_of_day_offset",
-        "event_type",
-        "day_offset",
-        "event_code",
-        "event_code_system",
-        "encounter_type",
-        "result_value",
-        "scheduled_day_offset",
-        "communication_day_offset",
-        "referral_day_offset",
-        "patient_age",
-        "patient_sex",
-        "plan_type",
-        "active_diagnoses",
-        "sdoh_food_insecurity",
-        "sdoh_housing_instability",
-        "sdoh_transportation",
-        "sdoh_social_isolation",
-        "sdoh_financial_strain",
-        "assigned_pathway",
-        "assignment_status",
-        "assigned_since_day_offset",
-    ];
+    const COLS: &[&str] = CSV_COLS;
+    let mut kept: Vec<&str> = Vec::new();
+    for e in events() {
+        for k in e.as_object().into_iter().flat_map(|o| o.keys()) {
+            if !EVENT_KEYS.contains(&k.as_str()) && !kept.contains(&k.as_str()) {
+                kept.push(k);
+            }
+        }
+    }
     // The provider columns go after `encounter_type`.
     let split = COLS
         .iter()
@@ -743,6 +967,7 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
         .copied()
         .chain(provider.iter().copied())
         .chain(COLS[split..].iter().copied())
+        .chain(kept.iter().copied())
         .collect();
     let mut w = csv::Writer::from_writer(Vec::new());
     w.write_record(&header)
@@ -801,6 +1026,7 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
                 s(a.get("assigned_since_day_offset")),
             ];
             row.splice(split..split, provider.iter().map(|k| s(e.get(*k))));
+            row.extend(kept.iter().map(|k| s(e.get(*k))));
             w.write_record(&row)
                 .map_err(|e| DeidError::Csv(e.to_string()))?;
         }

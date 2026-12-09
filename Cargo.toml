@@ -6,7 +6,7 @@ license = "Apache-2.0"
 repository = "https://github.com/preacterik/cdq-pseudonym"
 readme = "README.md"
 publish = false
-description = "Runs only in a client's environment: replaces MRNs with random pseudonyms, dates with day offsets and DOB with age before a CDQ upload, keeps the key locally, and re-matches CDQ results to MRNs. No network access."
+description = "Offline de-identification of event-level health data extracts: random pseudonymous IDs, day offsets instead of dates, ages instead of birth dates, and a key file kept locally to re-match results. Designed for use with CDQ. No network access."
 
 # No network crates, ever: tests/no_network.rs checks this list.
 [dependencies]
