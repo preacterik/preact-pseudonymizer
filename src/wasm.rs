@@ -12,8 +12,10 @@
 //! - `{"op": "deidentify", "extract": "<csv text>", "delimiter": ",",
 //!   "key": "<key file text>" | null, "passphrase": "..." | null,
 //!   "as_of": "YYYY-MM-DD" | null, "today": "YYYY-MM-DD", "format": "json" | "csv",
-//!   "drop_specialty_columns": false}` (the last optional)
-//!   → `{"ok": true, "output": "...", "key": "<new key file text>", "report": {...}}`
+//!   "drop_specialty_columns": false, "keep": ["col", ...] | "col,col"}`
+//!   (the last two optional)
+//!   → `{"ok": true, "output": "...", "key": "<new key file text>", "report": {...},
+//!   "warning": "..." | null}` (`warning` when columns were kept)
 //! - `{"op": "rematch", "input": "...", "format": "json" | "csv", "key": "...", "passphrase": ...}`
 //!   → `{"ok": true, "output": "...", "rows": n, "matched": n, "unknown": n}`
 //!
@@ -22,6 +24,7 @@
 use chrono::NaiveDate;
 use serde_json::{json, Value};
 
+use crate::deid::keep_warning;
 use crate::{deidentify_with, rematch_csv, rematch_json, to_csv, Crosswalk, Options};
 
 #[link(wasm_import_module = "env")]
@@ -58,6 +61,25 @@ fn date(v: &Value) -> Option<NaiveDate> {
         .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
 }
 
+/// Column names to keep: a list, or one comma-separated string.
+fn keep_list(v: &Value) -> Vec<String> {
+    let names: Vec<&str> = match v {
+        Value::String(s) => s.split(',').collect(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(|s| s.split(','))
+            .collect(),
+        _ => Vec::new(),
+    };
+    names
+        .into_iter()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 fn run(req: &Value) -> Result<Value, String> {
     let pass = req["passphrase"].as_str().filter(|p| !p.is_empty());
     let key_text = req["key"].as_str().filter(|k| !k.trim().is_empty());
@@ -82,6 +104,7 @@ fn run(req: &Value) -> Result<Value, String> {
                     drop_specialty_columns: req["drop_specialty_columns"]
                         .as_bool()
                         .unwrap_or(false),
+                    keep: keep_list(&req["keep"]),
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -91,8 +114,11 @@ fn run(req: &Value) -> Result<Value, String> {
                 _ => serde_json::to_string_pretty(&o.request).map_err(|e| e.to_string())?,
             };
             let key_file = key.to_bytes(pass).map_err(|e| e.to_string())?;
+            let warning =
+                (!o.report.columns_kept.is_empty()).then(|| keep_warning(&o.report.columns_kept));
             Ok(json!({"ok": true, "output": output,
-                      "key": String::from_utf8_lossy(&key_file), "report": o.report}))
+                      "key": String::from_utf8_lossy(&key_file), "report": o.report,
+                      "warning": warning}))
         }
         Some("rematch") => {
             if key_text.is_none() {

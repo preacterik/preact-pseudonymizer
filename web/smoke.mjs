@@ -37,6 +37,14 @@ for (const drop of [false, true]) {
   if (s.output.includes("Testa") || !s.report.columns_dropped.includes("provider")) throw new Error("provider column kept " + s.output);
   if (ev.department !== (drop ? undefined : "Cardiology Clinic") || ev.provider_type !== (drop ? undefined : "NP")) throw new Error("specialty columns, drop=" + drop + ": " + s.output);
 }
+const kept = "mrn,event_type,event_date,Facility Type,first_name\nSYN-1,encounter,2025-01-10,clinic,Testa\n";
+for (const keep of ["facility_type", ["Facility Type"]]) {
+  const k = call({ op: "deidentify", extract: kept, key: null, passphrase: null, as_of: "2025-06-30", today: "2026-01-01", format: "json", keep });
+  if (!k.ok || JSON.parse(k.output).patients[0].events[0]["Facility Type"] !== "clinic" || !/Warning: columns kept as is: Facility Type/.test(k.warning) || k.output.includes("Testa")) throw new Error("keep failed " + JSON.stringify(k));
+}
+const refused = call({ op: "deidentify", extract: kept, key: null, passphrase: null, as_of: "2025-06-30", today: "2026-01-01", format: "json", keep: "Facility Type, first_name" });
+if (refused.ok || !refused.error.includes("first_name")) throw new Error("name column kept " + JSON.stringify(refused));
+if (d.warning !== null) throw new Error("warning without kept columns");
 const response = { step_statuses: [{ patient_id: p.patient_id, actual_day_offset: 22 }] };
 const r = call({ op: "rematch", input: JSON.stringify(response), format: "json", key: d.key, passphrase: "a long test passphrase" });
 if (!r.ok || r.matched !== 1) throw new Error("rematch failed " + JSON.stringify(r));

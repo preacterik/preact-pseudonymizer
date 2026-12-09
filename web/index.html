@@ -8,20 +8,22 @@
      this computer only. -->
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>CDQ pseudonym tool (offline)</title>
+<title>cdq-pseudonym: offline de-identification</title>
 <style>
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1b; background: #fff; }
   fieldset { border: 1px solid #bbb; border-radius: 6px; margin: 1rem 0; padding: 1rem; }
   label { display: block; margin: .5rem 0 .2rem; font-weight: 600; }
   .note { color: #555; font-size: .9rem; }
   .error { color: #a00; white-space: pre-line; }
+  .warning { color: #8a5300; font-weight: 600; }
+  input[type=text] { font: inherit; width: 100%; box-sizing: border-box; }
   pre { background: #f4f4f4; padding: .5rem; white-space: pre-wrap; }
   button { font: inherit; padding: .4rem .9rem; }
 </style>
 </head>
 <body>
-<h1>CDQ pseudonym tool</h1>
-<p>Runs entirely in this browser. Nothing you open here leaves this computer: the page has no network access (its security policy forbids it). Keep the crosswalk (key) file in your environment; never send it to Preact.</p>
+<h1>cdq-pseudonym</h1>
+<p>De-identifies an event-level health data extract: patient IDs become random pseudonyms, dates become day offsets and dates of birth become ages. Runs entirely in this browser. Nothing you open here leaves this computer: the page has no network access (its security policy forbids it). Keep the crosswalk (key) file in your environment; never send it to anyone. Designed for use with CDQ from Preact Health.</p>
 
 <fieldset>
   <legend>1. De-identify an extract</legend>
@@ -34,16 +36,19 @@
   <label for="pass1">Crosswalk passphrase (12+ characters; leave empty only if you'll protect the file another way)</label>
   <input id="pass1" type="password" autocomplete="new-password">
   <label for="fmt">Output</label>
-  <select id="fmt"><option value="json">JSON (CDQ API request)</option><option value="csv">CSV</option></select>
+  <select id="fmt"><option value="json">JSON (patients with their events; CDQ API request)</option><option value="csv">CSV (one row per event)</option></select>
   <label><input id="dropspec" type="checkbox"> Leave out provider type and specialty</label>
-  <p class="note">The file this tool makes holds no information that identifies a patient: names, MRNs, dates of birth, calendar dates, addresses and contact details are removed or replaced. Provider type, specialty, department and referred-to specialty columns are kept as they are (they describe the clinician, not the patient; CDQ uses them to check visits with the right kind of clinician). The only clinician information that can remain is a name that is part of a clinic or department title, such as "Smith Family Medicine". A column named "provider", which usually holds clinicians' names, is always left out. Tick this box to leave the specialty and department columns out too.</p>
+  <p class="note">The file this tool makes holds no information that identifies a patient: names, MRNs, dates of birth, calendar dates, addresses and contact details are removed or replaced. Provider type, specialty, department and referred-to specialty columns are kept as they are (they describe the clinician, not the patient). The only clinician information that can remain is a name that is part of a clinic or department title, such as "Smith Family Medicine". A column named "provider", which usually holds clinicians' names, is always left out. Tick this box to leave the specialty and department columns out too.</p>
+  <label for="keep">Other columns to keep as they are (optional; names separated by commas)</label>
+  <input id="keep" type="text" spellcheck="false" placeholder="for example: facility_type, visit_reason_code">
+  <p class="note">Columns the tool doesn't recognize are dropped. Name one here to copy it unchanged instead. <strong>Kept columns are not de-identified:</strong> make sure they hold no identifiers (names, IDs, dates, addresses, contact details or free text). Patient ID, name, address, phone, email, NPI, provider, date of birth and date columns can't be kept.</p>
   <p><button id="go1" type="button">De-identify</button></p>
   <p id="out1" class="note" aria-live="polite"></p>
 </fieldset>
 
 <fieldset>
-  <legend>2. Re-match CDQ results to MRNs</legend>
-  <label for="results">CDQ results (JSON API response or CSV download)</label>
+  <legend>2. Re-match results to MRNs</legend>
+  <label for="results">Results keyed by pseudonym (JSON, such as a CDQ API response, or CSV)</label>
   <input id="results" type="file" accept=".json,.csv">
   <label for="key2">Crosswalk</label>
   <input id="key2" type="file" accept=".json,.cdqkey">
@@ -116,6 +121,7 @@ document.getElementById("go1").addEventListener("click", async () => {
     today: new Date().toISOString().slice(0, 10),
     format: fmt,
     drop_specialty_columns: document.getElementById("dropspec").checked,
+    keep: document.getElementById("keep").value,
   });
   if (!res.ok) return show(out, res.error, true);
   save("crosswalk.cdqkey.json", res.key, "application/json");
@@ -124,6 +130,12 @@ document.getElementById("go1").addEventListener("click", async () => {
   show(out, `${r.patients} patients (${r.new_patients} new), ${r.events} events, as of ${r.as_of}. ` +
     `Saved the de-identified file and the crosswalk${pass ? " (encrypted)" : " (NOT encrypted)"}. ` +
     (r.columns_dropped.length ? `Columns dropped: ${r.columns_dropped.join(", ")}.` : ""));
+  if (res.warning) {
+    const w = document.createElement("span");
+    w.className = "warning";
+    w.textContent = " " + res.warning;
+    out.appendChild(w);
+  }
 });
 
 document.getElementById("go2").addEventListener("click", async () => {

@@ -7,6 +7,14 @@ follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `--keep <COLUMN>` on `deidentify` (repeatable, or comma-separated), and
+  an *Other columns to keep* field on the browser page: copies columns the
+  tool doesn't recognize unchanged, under their own names (extra columns
+  in CSV output; a field on every event in JSON output). Identifier
+  columns (patient IDs, names, addresses, phone, email, NPI, `provider`),
+  dates of birth and date columns (by name or by content) are refused
+  with an error, and every run that keeps columns prints a warning
+  listing them.
 - Apache License 2.0, `SECURITY.md`, and a release workflow that signs
   every release file with Sigstore and lists SHA-256 checksums.
 - Provider type, specialty, department and referred-to specialty columns
@@ -17,6 +25,14 @@ follow [Semantic Versioning](https://semver.org/).
   those columns out.
 
 ### Changed
+- Presented as a general-purpose de-identification tool for event-level
+  health data extracts: README, `--help` text, browser page and crate
+  description rewritten in generic terms, with CDQ-specific setup in a
+  "Using it with CDQ" section of the README. The binary and crate keep
+  the name `cdq-pseudonym`.
+- CI and release workflows check out the repository with a manual
+  SHA-256-aware `git fetch` instead of `actions/checkout`, which can't
+  fetch from a SHA-256 repository.
 - Moved out of the CDQ server repository into its own repository, so it
   can be inspected and built on its own. No dependency on any other CDQ
   code.

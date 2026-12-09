@@ -1,5 +1,5 @@
-//! The cdq-pseudonym command. Runs in the client's environment only; it
-//! reads and writes local files and nothing else.
+//! The cdq-pseudonym command. Runs on your own computer only; it reads and
+//! writes local files and nothing else.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,8 @@ mod anyhow_free {
 #[derive(Parser)]
 #[command(
     name = "cdq-pseudonym",
-    about = "De-identify an extract for CDQ and re-match CDQ results, in your environment. No network access."
+    about = "De-identify an event-level health data extract offline (pseudonymous IDs, day offsets, ages) and re-match results using a key file you keep. No network access.",
+    long_about = "De-identify an event-level health data extract offline: patient IDs become random pseudonyms, dates become day offsets and dates of birth become ages; names, contact details and unrecognized columns are dropped. The key file that links pseudonyms to patients stays on your computer, so results can be matched back later. Designed for use with CDQ from Preact Health. No network access."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,17 +29,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Replace MRNs with random pseudonyms, dates with day offsets and
-    /// dates of birth with ages; keep provider type and specialty columns;
-    /// drop everything else. Writes the
+    /// Replace patient IDs (MRNs) with random pseudonyms, dates with day offsets and
+    /// dates of birth with ages; keep provider type and specialty columns
+    /// and any --keep columns; drop everything else. Writes the
     /// de-identified file and updates the crosswalk (created if missing).
     Deidentify {
         /// The extract: CSV, or TSV by extension.
         input: PathBuf,
-        /// The de-identified file: .json (a CDQ API request body) or .csv.
+        /// The de-identified file: .json (patients with their events; the
+        /// CDQ batch request format) or .csv (one row per event).
         #[arg(long)]
         out: PathBuf,
-        /// The crosswalk (key) file. Keep it; never send it to Preact.
+        /// The crosswalk (key) file. Keep it; never send it to anyone.
         #[arg(long)]
         key: PathBuf,
         /// The evaluation (extract) date; default: the latest event date
@@ -52,10 +54,17 @@ enum Cmd {
         /// specialty (by default they're kept as they are).
         #[arg(long)]
         drop_specialty_columns: bool,
+        /// Copy a column the tool doesn't recognize unchanged, under its own
+        /// name (repeat, or separate names with commas). Identifier and
+        /// date columns are refused. Make sure it holds no identifiers.
+        #[arg(long, value_name = "COLUMN", value_delimiter = ',')]
+        keep: Vec<String>,
     },
-    /// Put MRNs (and dates, from day offsets) back into CDQ results.
+    /// Put MRNs (and dates, from day offsets) back into results keyed by
+    /// pseudonym.
     Rematch {
-        /// CDQ output: an API response (.json) or a CSV download.
+        /// Results keyed by pseudonym: JSON (for example a CDQ API
+        /// response) or CSV.
         input: PathBuf,
         #[arg(long)]
         out: PathBuf,
@@ -140,6 +149,7 @@ fn run(cli: Cli) -> Result<()> {
             as_of,
             no_encrypt,
             drop_specialty_columns,
+            keep,
         } => {
             let existed = key.exists();
             let (mut cw, pass) = load_key(&key)?;
@@ -159,6 +169,7 @@ fn run(cli: Cli) -> Result<()> {
                 today,
                 Options {
                     drop_specialty_columns,
+                    keep,
                 },
             )?;
             let bytes = match ext(&out).as_str() {
@@ -180,6 +191,9 @@ fn run(cli: Cli) -> Result<()> {
             );
             if !r.columns_dropped.is_empty() {
                 eprintln!("Columns dropped: {}", r.columns_dropped.join(", "));
+            }
+            if !r.columns_kept.is_empty() {
+                eprintln!("{}", cdq_pseudonym::keep_warning(&r.columns_kept));
             }
             eprintln!(
                 "Wrote {} and the crosswalk {}{}. Keep the crosswalk in your environment.",

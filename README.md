@@ -1,24 +1,33 @@
 # cdq-pseudonym
 
-De-identify a patient extract **on your own computer** before you send it
-to CDQ (Clinical Deviation Quality), and match CDQ's results back to your
-patients afterwards.
+De-identify an event-level health data extract **offline, on your own
+computer**, and match results back to your patients afterwards.
 
-- Patient MRNs, names, dates of birth and calendar dates **never leave your
-  computer**. The tool has no network code at all.
-- Each patient gets a **random** pseudonym such as
-  `pid_f1bf921c4f42bc8a9d6126ec7dce5a40`. It is not calculated from the MRN.
-  The only link between a pseudonym and a patient is a **key file** (the
-  "crosswalk") that you keep.
+- Each patient ID (MRN) is replaced with a **random pseudonymous ID** such
+  as `pid_f1bf921c4f42bc8a9d6126ec7dce5a40`. It is not calculated from the
+  MRN.
+- Calendar dates become **day offsets** (whole days from each patient's
+  first event), and dates of birth become **ages**.
+- Names, addresses, phone numbers, email addresses, NPI numbers, notes and
+  any column the tool doesn't recognize are dropped.
+- The only link between a pseudonym and a patient is a **key file** (the
+  "crosswalk") that stays on your computer. Use it to match results back
+  to patients later.
+- The tool has no network code at all. Patient MRNs, names, dates of birth
+  and calendar dates **never leave your computer**.
+
+It is designed for use with [CDQ](https://preacthealth.com/about-cdq.html)
+from Preact Health; see [Using it with CDQ](#using-it-with-cdq).
 
 > **What the de-identified file contains.** No information that identifies a
 > patient: no names, MRNs, dates of birth, calendar dates, addresses, phone
-> numbers or e-mail addresses. The only clinician information that can remain
+> numbers or email addresses. The only clinician information that can remain
 > is a name that is part of a clinic or department title (for example
-> "Smith Family Medicine"). An organization that doesn't want to send those
+> "Smith Family Medicine"). An organization that doesn't want to share those
 > titles can leave the specialty and department columns out
 > (the "Leave out provider type and specialty" checkbox on the browser page,
-> or `--drop-specialty-columns` on the command line).
+> or `--drop-specialty-columns` on the command line). Columns you choose to
+> keep with `--keep` are copied as they are; checking them is up to you.
 
 The tool is open source so that you, or your IT and security team, can read
 it and build it yourselves.
@@ -30,7 +39,8 @@ Contents:
 [What to tell your IT/security team](#what-to-tell-your-itsecurity-team) ·
 [What it does](#what-it-does-in-detail) ·
 [Key file and passphrase](#the-key-file-crosswalk-and-passphrase) ·
-[Output format](#output-format-cdq-accepts) ·
+[Output format](#output-format) ·
+[Using it with CDQ](#using-it-with-cdq) ·
 [Build from source](#build-from-source-for-it-teams) ·
 [Security model](#security-model) ·
 [Report a vulnerability](#reporting-a-vulnerability)
@@ -48,11 +58,11 @@ You need:
    can stay in: the tool removes them.
 2. **A passphrase** you make up now, at least 12 characters, for example
    four unrelated words: `copper lantern harbor quietly`. Store it in your
-   organisation's password manager **before** you start. You will need it
+   organization's password manager **before** you start. You will need it
    every time you use the tool with the same key file.
 3. **A folder** to work in that only you (or your team) can access, for
-   example `Documents\CDQ` on Windows or `Documents/CDQ` on a Mac. Keep the
-   extract, the key file and the re-matched results there.
+   example `Documents\Deidentify` on Windows or `Documents/Deidentify` on a
+   Mac. Keep the extract, the key file and the re-matched results there.
 
 Two ways to run the tool; both do exactly the same thing:
 
@@ -77,7 +87,7 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
 **Download (once)**
 
 1. Open the releases page above and download **`cdq-pseudonym.html`**.
-2. Move it from *Downloads* into your CDQ folder.
+2. Move it from *Downloads* into your working folder.
 3. *(Optional, recommended)* Check the file is genuine: compare its SHA-256
    checksum with the one listed on the releases page
    ([how](#check-a-download-is-genuine)).
@@ -86,7 +96,7 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
 
 1. Double-click `cdq-pseudonym.html`. It opens in your browser (Edge,
    Chrome, Firefox or Safari). You'll see two boxes: *1. De-identify an
-   extract* and *2. Re-match CDQ results to MRNs*.
+   extract* and *2. Re-match results to MRNs*.
 2. In box 1, under **Extract**, click *Choose file* / *Browse* and pick
    your CSV.
 3. **Existing crosswalk:** leave empty the first time. Every later time,
@@ -96,8 +106,12 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
    Optional; if empty, the latest event date is used.
 5. **Crosswalk passphrase:** type your passphrase. **Always fill this in.**
    If you leave it empty the key file is saved unencrypted.
-6. **Output:** leave *JSON (CDQ API request)* unless CDQ asked you for CSV.
-7. Click **De-identify**. After a few seconds you'll see something like:
+6. **Output:** JSON (patients with their events) or CSV (one row per
+   event). Use whichever the recipient of the data asked for.
+7. **Other columns to keep** (optional): names of columns the tool doesn't
+   recognize that you want copied as they are, separated by commas. Leave
+   empty unless you need them; see [`--keep`](#keeping-other-columns).
+8. Click **De-identify**. After a few seconds you'll see something like:
 
    ```
    2 patients (2 new), 4 events, as of 2026-06-30. Saved the de-identified
@@ -106,27 +120,29 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
    ```
 
    Two files appear in your *Downloads* folder:
-   - **`deidentified.json`**: this is the file you send to CDQ.
-   - **`crosswalk.cdqkey.json`**: the key file. **Move it into your CDQ
+   - **`deidentified.json`** (or `.csv`): the de-identified data. This is
+     the file you share.
+   - **`crosswalk.cdqkey.json`**: the key file. **Move it into your working
      folder now and never send it to anyone.** If your browser saved an
      older copy, it may be named `crosswalk.cdqkey (1).json`: keep the
      newest one.
-8. Open `deidentified.json` in Notepad/TextEdit if you'd like to look: it
+9. Open `deidentified.json` in Notepad/TextEdit if you'd like to look: it
    contains `pid_...` IDs and day numbers, and no MRNs, names or dates.
 
-**Re-match CDQ's results**
+**Re-match results**
 
-1. Save the results file CDQ gave you (`.json` or `.csv`) to your CDQ
+1. Save the results file you got back (`.json` or `.csv`, with a
+   `patient_id` column or field holding the pseudonyms) to your working
    folder.
-2. Open `cdq-pseudonym.html` again. In box 2, pick the **CDQ results**
-   file, the **Crosswalk** (`crosswalk.cdqkey.json`), and type the
+2. Open `cdq-pseudonym.html` again. In box 2, pick the **results** file,
+   the **Crosswalk** (`crosswalk.cdqkey.json`), and type the
    **passphrase**.
 3. Click **Re-match**. You'll see, for example,
    `12 rows: 12 matched, 0 not in this crosswalk.`
 4. **`rematched.json`** (or `.csv`) appears in *Downloads*. It now has an
    `mrn` column and real dates next to each day number. It contains
-   patient identifiers: move it to your CDQ folder and handle it like any
-   other PHI.
+   patient identifiers: move it to your working folder and handle it like
+   any other PHI.
 
 ---
 
@@ -140,8 +156,9 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
 
 1. **Download** `cdq-pseudonym-windows-x86_64.zip` from the releases page.
 2. **Unzip:** in *Downloads*, right-click the zip > **Extract All...** >
-   choose your CDQ folder (for example `C:\Users\<you>\Documents\CDQ`) >
-   **Extract**. The folder now contains `cdq-pseudonym.exe`.
+   choose your working folder (for example
+   `C:\Users\<you>\Documents\Deidentify`) > **Extract**. The folder now
+   contains `cdq-pseudonym.exe`.
 3. **Put your extract** (for example `extract.csv`) in the same folder.
 4. **Open PowerShell in that folder:** open the folder in File Explorer,
    click the address bar at the top, type `powershell` and press
@@ -156,11 +173,11 @@ connection, and you can unplug or switch off Wi-Fi to see for yourself).
    The first time, it asks `Crosswalk passphrase:` and then `Again:`. Type
    your passphrase each time and press Enter. **Nothing appears while you
    type; that is normal.**
-6. **Re-match** CDQ's results (save them in the same folder first, for
-   example as `cdq-results.json`):
+6. **Re-match** results keyed by pseudonym (save them in the same folder
+   first, for example as `results.json`):
 
    ```powershell
-   .\cdq-pseudonym.exe rematch cdq-results.json --out results-with-mrn.json --key crosswalk.cdqkey
+   .\cdq-pseudonym.exe rematch results.json --out results-with-mrn.json --key crosswalk.cdqkey
    ```
 
 If Windows shows *"Windows protected your PC"* the first time, see
@@ -170,11 +187,11 @@ If Windows shows *"Windows protected your PC"* the first time, see
 
 1. **Download** `cdq-pseudonym-macos.zip` from the releases page.
 2. **Unzip:** double-click the zip in *Downloads*. Move the resulting
-   `cdq-pseudonym` file into your CDQ folder (for example
-   `Documents/CDQ`).
+   `cdq-pseudonym` file into your working folder (for example
+   `Documents/Deidentify`).
 3. **Put your extract** (for example `extract.csv`) in the same folder.
 4. **Open Terminal in that folder:** open **Terminal** (Applications >
-   Utilities > Terminal), type `cd ` (with a space after it), drag the CDQ
+   Utilities > Terminal), type `cd ` (with a space after it), drag the
    folder from Finder into the Terminal window, and press **Return**.
 5. **The first time only**, allow the downloaded program to run:
 
@@ -195,7 +212,7 @@ If Windows shows *"Windows protected your PC"* the first time, see
 7. **Re-match:**
 
    ```sh
-   ./cdq-pseudonym rematch cdq-results.json --out results-with-mrn.json --key crosswalk.cdqkey
+   ./cdq-pseudonym rematch results.json --out results-with-mrn.json --key crosswalk.cdqkey
    ```
 
 ### Linux
@@ -205,7 +222,7 @@ If Windows shows *"Windows protected your PC"* the first time, see
 tar -xzf cdq-pseudonym-linux-x86_64.tar.gz
 cd cdq-pseudonym-linux-x86_64
 ./cdq-pseudonym deidentify extract.csv --out deidentified.json --key crosswalk.cdqkey
-./cdq-pseudonym rematch cdq-results.json --out results-with-mrn.json --key crosswalk.cdqkey
+./cdq-pseudonym rematch results.json --out results-with-mrn.json --key crosswalk.cdqkey
 ```
 
 ### What success looks like
@@ -219,10 +236,12 @@ Columns dropped: Last Name, First Name, Phone, provider, notes
 Wrote deidentified.json and the crosswalk crosswalk.cdqkey (encrypted). Keep the crosswalk in your environment.
 ```
 
-Check the *Columns dropped* line: these columns were **not** sent. If a
-column you expected CDQ to receive is listed there, its name isn't one the
-tool recognises ([column names](#what-it-does-in-detail)); rename it in
-the CSV and run again.
+Check the *Columns dropped* line: these columns were **not** written to
+the de-identified file. If a column you need is listed there, either its
+name isn't one the tool recognizes ([column names](#what-it-does-in-detail);
+rename it in the CSV and run again), or it's a column the tool doesn't
+handle at all (keep it with [`--keep`](#keeping-other-columns) if it
+holds no identifiers).
 
 Re-match:
 
@@ -234,20 +253,20 @@ Re-match:
 
 All in the folder you ran the command in:
 
-| File | What it is | Send to CDQ? |
+| File | What it is | Share it? |
 |---|---|---|
 | `extract.csv` | Your original extract | **No** |
 | `deidentified.json` | De-identified data | **Yes**, this one only |
 | `crosswalk.cdqkey` | The key file (encrypted) | **No, never** |
-| `results-with-mrn.json` | CDQ's results with MRNs added | **No** |
+| `results-with-mrn.json` | Results with MRNs added | **No** |
 
 ### Next month
 
 Run the same `deidentify` command with the **same** `--key crosswalk.cdqkey`
 and your passphrase. Existing patients keep their pseudonyms; new patients
 are added to the key file. Use a new key file only if you deliberately want
-everyone to get new pseudonyms (old CDQ results can then only be matched
-with the old key file).
+everyone to get new pseudonyms (old results can then only be matched with
+the old key file).
 
 ### Optional settings
 
@@ -257,7 +276,13 @@ with the old key file).
 - `.tsv` input files are read as tab-separated.
 - `--drop-specialty-columns`: leave out the provider type, specialty,
   department and referred-to specialty columns (they are kept by
-  default). The browser page has the same choice as a tick box.
+  default). The browser page has the same choice as a checkbox.
+- `--keep <COLUMN>`: copy a column the tool doesn't recognize unchanged,
+  under its own name. Repeat it (`--keep facility_type --keep
+  visit_reason`) or separate names with commas (`--keep
+  facility_type,visit_reason`). See
+  [Keeping other columns](#keeping-other-columns). The browser page has
+  the same choice as a text field.
 - `--no-encrypt`: save the key file unencrypted. Only if your IT team
   protects the folder another way; see below.
 - For scheduled runs, the passphrase can come from the environment variable
@@ -270,20 +295,22 @@ with the old key file).
 
 | You see | What it means | What to do |
 |---|---|---|
-| Windows: *"Windows protected your PC"* | The program isn't yet code-signed, so Windows doesn't recognise it. | Check the [checksum](#check-a-download-is-genuine), then click **More info > Run anyway**. Or ask IT to approve it, or use the browser page. |
-| macOS: *"cannot be opened because the developer cannot be verified"* | The program isn't yet notarised by Apple. | Run the `xattr` line in step 5 above, or System Settings > Privacy & Security > **Open Anyway**. |
-| `... is not recognized as the name of a cmdlet` (Windows) or `command not found` (macOS/Linux) | PowerShell/Terminal isn't in the folder with the program, or `.\` / `./` is missing. | Re-open PowerShell/Terminal in the CDQ folder (step 4) and copy the command exactly, including `.\` or `./`. |
+| Windows: *"Windows protected your PC"* | The program isn't yet code-signed, so Windows doesn't recognize it. | Check the [checksum](#check-a-download-is-genuine), then click **More info > Run anyway**. Or ask IT to approve it, or use the browser page. |
+| macOS: *"cannot be opened because the developer cannot be verified"* | The program isn't yet notarized by Apple. | Run the `xattr` line in step 5 above, or System Settings > Privacy & Security > **Open Anyway**. |
+| `... is not recognized as the name of a cmdlet` (Windows) or `command not found` (macOS/Linux) | PowerShell/Terminal isn't in the folder with the program, or `.\` / `./` is missing. | Re-open PowerShell/Terminal in the working folder (step 4) and copy the command exactly, including `.\` or `./`. |
 | `Error: couldn't read extract.csv: ...` | The file isn't in this folder or has a different name. | Check the name (Windows may hide `.csv`), or drag the file into the window to paste its full path. |
 | `Error: the extract has no patient identifier (mrn or patient_id) column` | No column is named like a patient ID. | Rename the ID column to `mrn`. |
-| `Error: no readable event dates: give --as-of` | No date column was recognised or readable. | Name the date column `event_date`, use dates like `2026-01-27` or `01/27/2026`, or add `--as-of`. |
+| `Error: no readable event dates: give --as-of` | No date column was recognized or readable. | Name the date column `event_date`, use dates like `2026-01-27` or `01/27/2026`, or add `--as-of`. |
 | `Error: --out must end in .json or .csv` | Wrong output file name. | Use `--out deidentified.json` or `--out deidentified.csv`. |
+| `Error: can't keep the column "...": it holds ...` | A `--keep` column is an identifier or date column (by its name, or because a value in it is a date), or the tool already reads a column of that name. | Leave it out of `--keep`. Identifiers and dates can't be kept; columns the tool reads are handled already. |
+| `Error: can't keep the column "...": the extract has no column of that name` | A `--keep` name doesn't match any column. | Check the spelling against the CSV's first row. |
 | `Error: the crosswalk couldn't be decrypted: wrong passphrase, or the file was changed` | Wrong passphrase, or a damaged/edited key file. | Check the passphrase in your password manager (it's case-sensitive). Restore the key file from backup. |
 | `Error: the crosswalk file doesn't exist` (re-match) | Wrong key file name or folder. | Point `--key` at the key file you used to de-identify. |
 | `Error: not a CDQ crosswalk file: ...` | The file given to `--key` isn't a key file. | Use the key file the tool created (`crosswalk.cdqkey`, or `crosswalk.cdqkey.json` from the browser). |
 | `Error: use a passphrase of at least 12 characters` / `the passphrases don't match` | As it says. | Run again with a longer passphrase typed the same both times. |
 | Re-match says many rows are *not in this crosswalk* | The results came from data de-identified with a different key file. | Use the key file from that de-identification run. |
-| A column you need is in *Columns dropped* | Its name isn't recognised. | Rename it to one of the [names below](#what-it-does-in-detail). |
-| **Lost the key file or passphrase** | CDQ's results can't be matched back to patients. Nobody, including Preact, can recover them. | Restore from backup. Otherwise start again with a new key file. |
+| A column you need is in *Columns dropped* | Its name isn't recognized. | Rename it to one of the [names below](#what-it-does-in-detail), or keep it with [`--keep`](#keeping-other-columns). |
+| **Lost the key file or passphrase** | Results can't be matched back to patients. Nobody can recover them: no copy exists anywhere else. | Restore from backup. Otherwise start again with a new key file. |
 
 ---
 
@@ -307,30 +334,33 @@ with the old key file).
     `wasm-unsafe-eval` and `form-action 'none'`), so the browser itself
     refuses any request. Its WebAssembly module's only import is a random
     number source (`crypto.getRandomValues`).
-  - No telemetry, licence check, update check or logging other than the
+  - No telemetry, license check, update check or logging other than the
     summary printed on screen.
-  - For defence in depth, run it on a machine or network segment without
+  - For defense in depth, run it on a machine or network segment without
     internet access; it works the same.
 - **Pseudonyms are random**, 128 bits from the operating system's secure
   random number generator, not a hash or encoding of the MRN
   (`src/crosswalk.rs`, `new_pseudonym`).
 - **The key file (crosswalk)** maps each pseudonym to the MRN and to the
   patient's index date. It is PHI-equivalent: anyone with it and the
-  passphrase can link CDQ data to patients.
+  passphrase can link the de-identified data to patients.
   - Encrypted by default: AES-256-GCM, key from the passphrase via
     Argon2id (64 MiB, 3 passes), new random salt and nonce on every save;
     written atomically, mode 0600 on Unix.
   - Store it where your PHI lives (access-controlled share or encrypted
     volume), keep the passphrase in your password manager or secrets
-    store, and **back up both**. Never send either to Preact or CDQ.
+    store, and **back up both**. Never send either to anyone outside your
+    organization.
   - `--no-encrypt` stores it in plain JSON; only use it when the storage
     location is itself encrypted and access-controlled.
 - **What leaves your environment** is only the de-identified file a user
-  chooses to send: pseudonyms, day offsets, the index year, ages (`90+`
-  from 90), sex, plan type, clinical codes, short coded results and pathway
-  information. See [Security model](#security-model) for residual risks.
-- **Verify the build.** Check release checksums, or build from source
-  (below) and compare.
+  chooses to share: pseudonyms, day offsets, the index year, ages (`90+`
+  from 90), sex, plan type, clinical codes, short coded results, provider
+  type and specialty, pathway information, and any columns the user
+  explicitly kept with `--keep` (copied as they are, after a warning). See
+  [Security model](#security-model) for residual risks.
+- **Verify the build.** Check release checksums and Sigstore signatures,
+  or build from source (below) and compare.
 
 ---
 
@@ -345,16 +375,56 @@ with the old key file).
 | the extract date (`--as-of`; default: the latest event on or before today) | `as_of_day_offset` per patient, and `index_year` (the year of the index date). |
 | `date_of_birth` (or `dob`, `birth_date`), or `patient_age` | `patient_age` in whole years on the extract date; `"90+"` from 90. |
 | `event_type`, `event_code`, `event_code_system`, `encounter_type`, `plan_type`, `sex`, problem list, social-needs flags, assigned pathway and status | Kept as they are. |
-| `result_value` | Kept when short and coded (`8.1`, `positive`); dropped when it looks like free text (over 40 characters or 4 words) or contains an e-mail address, URL or phone-like number. |
-| `provider_type` (or `credential`), `specialty` (or `taxonomy`), `department` (or `clinic`), `referred_to_specialty` | Kept as written. These describe the clinician or clinic, not the patient, and CDQ uses them to compare care across specialties. To leave them out, add `--drop-specialty-columns` on the command line or tick *Leave out provider type and specialty* on the browser page. |
-| Everything else: names, address, phone, e-mail, `provider` (clinicians' names), NPI numbers, notes, any column it doesn't recognise | Dropped. Each run lists the dropped column names. |
+| `result_value` | Kept when short and coded (`8.1`, `positive`); dropped when it looks like free text (over 40 characters or 4 words) or contains an email address, URL or phone-like number. |
+| `provider_type` (or `credential`), `specialty` (or `taxonomy`), `department` (or `clinic`), `referred_to_specialty` | Kept as written. These describe the clinician or clinic, not the patient. To leave them out, add `--drop-specialty-columns` on the command line or check *Leave out provider type and specialty* on the browser page. |
+| Columns named with `--keep` (or in the browser page's *Other columns to keep* field) | Copied unchanged, under their own names, onto every event. Never an identifier or date column (see [Keeping other columns](#keeping-other-columns)). |
+| Everything else: names, address, phone, email, `provider` (clinicians' names), NPI numbers, notes, any column it doesn't recognize | Dropped. Each run lists the dropped column names. |
 
 Column names are matched ignoring upper/lower case, with spaces, dots and
 dashes read as underscores. The full list of accepted names is in
 `src/deid.rs` (`ALIASES`).
 
-**Re-match** a CDQ result file with the key file: every row or object
-with a `patient_id` found in the key file gets an `mrn`, and each
+### Keeping other columns
+
+Your extract may have columns the tool doesn't know, such as a facility
+type or a visit reason code, that the recipient of the data needs. By
+default they are dropped. `--keep <COLUMN>` copies one through unchanged,
+under its own name:
+
+```sh
+./cdq-pseudonym deidentify extract.csv --out deidentified.csv --key crosswalk.cdqkey \
+  --keep facility_type --keep "Visit Reason Code"
+# or: --keep facility_type,"Visit Reason Code"
+```
+
+- Names are matched the same way as every other column (case-insensitive;
+  spaces, dots and dashes read as underscores). The output uses the name
+  as written in the extract.
+- **The tool refuses to keep an identifier or date column**, and stops with
+  an error naming the column and the reason: patient ID/MRN columns (and
+  SSNs), names, addresses (including street, city, county and ZIP code),
+  phone and fax numbers, email addresses, NPI numbers, a column named
+  `provider`, dates of birth, and any date column. A date column is
+  recognized by its name (one containing `date`, `birth` or `timestamp`,
+  or with `dob` or `dt` as a word, such as `admit_dt`) or by its content
+  (any value that reads as a date).
+  It also refuses names of columns it already reads (they have their own
+  handling) and names it writes itself (such as `day_offset`), and a name
+  that matches no column.
+- **Every run that keeps columns prints a warning** listing them: they are
+  copied as is, not de-identified, so you must make sure they hold no
+  identifiers (names, IDs, dates, addresses, contact details or free text).
+  The name checks above catch common mistakes; they can't recognize every
+  identifier.
+- **CSV output:** each kept column is an extra column at the end of every
+  row.
+- **JSON output:** each kept column is a field on **every event**, holding
+  that row's value as a string (`""` when the row has no value). Kept
+  values are per event, because they come from event rows and can differ
+  between a patient's events.
+
+**Re-match** a result file with the key file: every row or object with a
+`patient_id` found in the key file gets an `mrn`, and each
 `<name>_day_offset` on that row or object gets a calendar `<name>_date`
 next to it. Pseudonyms not in the key file are left unchanged and counted.
 
@@ -374,13 +444,13 @@ patient: `{id, mrn, index_date}`.
   page):** the file is then as sensitive as the extract itself.
 - Written atomically (via a temporary file and rename), with mode `0600`
   on Unix.
-- **Back it up.** If the key file or its passphrase is lost, CDQ's results
-  can't be matched back to patients. There is no recovery from Preact, by
-  design: Preact never has a copy.
+- **Back it up.** If the key file or its passphrase is lost, results can't
+  be matched back to patients. There is no recovery, by design: the key
+  file only ever exists where you keep it.
 
-## Output format CDQ accepts
+## Output format
 
-`deidentify --out file.json` writes a CDQ batch request body:
+`deidentify --out file.json` writes the patients, each with their events:
 
 ```json
 {
@@ -401,13 +471,50 @@ patient: `{id, mrn, index_date}`.
 }
 ```
 
-Fill in `client_id` and `pathway_ids` if you send it through the CDQ API.
-Patient IDs are `pid_` followed by exactly 32 lowercase hex digits; CDQ's
-PHI screen accepts this format as a pseudonymous patient ID. Exact dates
-are not sent, so CDQ can't reconstruct them. `--out file.csv` writes the
-same content as one row per event (columns `patient_id`, `index_year`,
-`as_of_day_offset`, `event_type`, `day_offset`, `event_code`, ...), for
-uploads that take day offsets.
+The file is shaped as a CDQ batch request (hence `client_id` and
+`pathway_ids`; see [Using it with CDQ](#using-it-with-cdq)); other
+recipients can ignore those two fields and read `patients`. Patient IDs
+are `pid_` followed by exactly 32 lowercase hex digits. Exact dates are not
+written, so they can't be reconstructed from the file alone. Columns kept
+with `--keep` appear as fields on each event.
+
+`--out file.csv` writes the same content as one row per event (columns
+`patient_id`, `index_year`, `as_of_day_offset`, `event_type`, `day_offset`,
+`event_code`, ..., then any kept columns), with the patient's columns
+repeated on each row.
+
+## Using it with CDQ
+
+cdq-pseudonym is designed for use with
+[CDQ (Clinical Deviation and Quality)](https://preacthealth.com/about-cdq.html)
+from Preact Health. With CDQ:
+
+- **Send CDQ the de-identified file only** (`deidentified.json`, or the CSV
+  if CDQ asked for CSV). Never send the extract, the key file, its
+  passphrase or re-matched results. Preact never has a copy of the key
+  file, so Preact can't recover it if it's lost.
+- **The JSON file is a CDQ batch request body.** Fill in `client_id` (your
+  CDQ client ID) and `pathway_ids` (the pathways to evaluate, or leave the
+  list empty) if you send it through the CDQ API. In the browser page,
+  choose the *JSON (patients with their events; CDQ API request)* output.
+  The CSV is for CDQ uploads that take day offsets.
+- **CDQ's PHI screen** accepts the pseudonymous patient ID format
+  (`pid_` followed by exactly 32 lowercase hex digits). Exact dates are not
+  sent, so CDQ can't reconstruct them.
+- **Provider type, specialty, department and referred-to specialty** are
+  kept by default because CDQ reads them at analysis time, to compare care
+  across specialties and to check that visits were with the right kind of
+  clinician. `--drop-specialty-columns` leaves them out; CDQ's
+  specialty-based checks then have less to go on.
+- **The evaluation date.** Without `--as-of`, the tool uses the latest
+  event date on or before today, as CDQ itself would choose.
+- **Re-matching CDQ results.** Save CDQ's output (an API response as
+  `.json`, or a CSV download) and run `rematch` on it with the same key
+  file, or use box 2 of the browser page. Rows get an `mrn` and calendar
+  dates next to each day offset.
+- **Kept columns** (`--keep`) reach CDQ as extra event fields or CSV
+  columns. Only keep a column CDQ has asked for, and only after checking
+  it holds no identifiers.
 
 ## Build from source (for IT teams)
 
@@ -426,6 +533,9 @@ uploads that take day offsets.
    Windows). `Cargo.lock` is committed so every build uses the exact,
    reviewed dependency versions. Build on each platform you need, or
    cross-compile.
+
+The repository uses Git's SHA-256 object format, so cloning it needs Git
+2.29 or later (2.42 or later recommended).
 
 ### Browser page build
 
@@ -467,10 +577,10 @@ It prints `Verified OK` for a genuine file.
 
 | Who | Has | Cannot |
 |---|---|---|
-| Preact / CDQ | Pseudonyms, day offsets, index years, ages (up to 89, or `90+`), sex, plan type, codes, short results, pathway names. | Map a pseudonym to a patient (it is random and the key file never leaves you). Recover exact dates without another real date tied to the patient. |
+| The recipient of the de-identified file (for example Preact, for CDQ) | Pseudonyms, day offsets, index years, ages (up to 89, or `90+`), sex, plan type, codes, short results, provider type and specialty, pathway names, and any columns you kept with `--keep`. | Map a pseudonym to a patient (it is random and the key file never leaves you). Recover exact dates without another real date tied to the patient. |
 | You (the health system) | The extract, the key file, the re-matched results. | n/a: this is your data. |
-| Someone who obtains CDQ's data | What Preact has. | Re-identify without the key file, except by linking quasi-identifiers (below). |
-| Someone who obtains the key file | MRN to pseudonym and index dates (if unencrypted, or with the passphrase). | Anything else, without CDQ's data or your results. |
+| Someone who obtains the de-identified file | What the recipient has. | Re-identify without the key file, except by linking quasi-identifiers (below). |
+| Someone who obtains the key file | MRN to pseudonym and index dates (if unencrypted, or with the passphrase). | Anything else, without the de-identified data or your results. |
 
 Residual risks:
 
@@ -478,10 +588,13 @@ Residual risks:
   offsets could single out a patient to someone holding other data about
   them.
 - **Identifiers inside short values.** The tool drops values that look like
-  free text, but can't recognise every identifier hidden in a short code
+  free text, but can't recognize every identifier hidden in a short code
   or result. Review your extract's columns.
+- **Kept columns.** Columns kept with `--keep` are copied without any
+  check of their values other than for dates. The tool refuses common
+  identifier column names, but you are responsible for what they hold.
 - **The program itself.** Build from source or verify the published
-  checksum; a tampered build could leak data.
+  checksum and signature; a tampered build could leak data.
 - **Passphrase strength.** Argon2id slows guessing; a weak passphrase is
   still weak.
 
