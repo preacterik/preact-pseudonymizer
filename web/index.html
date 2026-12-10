@@ -54,6 +54,9 @@
   <input id="key2" type="file" accept=".json,.cdqkey">
   <label for="pass2">Crosswalk passphrase</label>
   <input id="pass2" type="password" autocomplete="current-password">
+  <label for="rundate">Day CDQ ran the file (optional: read from a CDQ download's file name, such as cdq_deviations_2026-12-10_0932.csv)</label>
+  <input id="rundate" type="date">
+  <p class="note">CDQ's CSV downloads show stand-in dates counted back from the day it ran the file. Re-matching turns them back into real dates using that day and the evaluation date kept in the crosswalk.</p>
   <p><button id="go2" type="button">Re-match</button></p>
   <p id="out2" class="note" aria-live="polite"></p>
 </fieldset>
@@ -129,6 +132,9 @@ document.getElementById("go1").addEventListener("click", async () => {
   const r = res.report;
   show(out, `${r.patients} patients (${r.new_patients} new), ${r.events} events, as of ${r.as_of}. ` +
     (r.new_appointments ? `${r.new_appointments} new appointment IDs replaced by stand-ins. ` : "") +
+    (r.problems_active + r.problems_history + r.problems_status_unknown
+      ? `Problem list: ${r.problems_active} active, ${r.problems_history} history (history_diagnoses), ${r.problems_status_unknown} with no or an unrecognized status (kept as active). `
+      : "") +
     `Saved the de-identified file and the crosswalk${pass ? " (encrypted)" : " (NOT encrypted)"}. ` +
     (r.columns_dropped.length ? `Columns dropped: ${r.columns_dropped.join(", ")}.` : ""));
   if (res.warning) {
@@ -153,10 +159,15 @@ document.getElementById("go2").addEventListener("click", async () => {
     format: isJson ? "json" : "csv",
     key: await k.text(),
     passphrase: document.getElementById("pass2").value || null,
+    file_name: f.name,
+    run_date: document.getElementById("rundate").value || null,
   });
   if (!res.ok) return show(out, res.error, true);
   save("rematched." + (isJson ? "json" : "csv"), res.output, isJson ? "application/json" : "text/csv");
-  show(out, `${res.rows} rows: ${res.matched} matched, ${res.unknown} not in this crosswalk. The saved file holds MRNs: keep it in your environment.`);
+  show(out, `${res.rows} rows: ${res.matched} matched, ${res.unknown} not in this crosswalk. ` +
+    (res.dates_restored ? `${res.dates_restored} dates restored from CDQ's stand-ins. ` : "") +
+    (res.dates_not_restored ? `Warning: ${res.dates_not_restored} stand-in dates left as they are: enter the day CDQ ran the file. ` : "") +
+    "The saved file holds MRNs: keep it in your environment.");
 });
 
 load().catch(e => show(document.getElementById("out1"), "The tool failed to start: " + e, true));

@@ -371,20 +371,45 @@ the old key file).
 | Input column (any of these names) | Output |
 |---|---|
 | `mrn`, `medical_record_number`, `patient_id`, `patient`, `person_id`, `id` | `patient_id`: `pid_` + 32 lowercase hex digits (128 random bits). The same MRN gets the same pseudonym whenever you reuse the same key file. |
-| `event_date` (or `date`, `service_date`, `encounter_date`, `date_of_service`), `scheduled_date`, `communication_date`, `referral_date`, `assigned_since` | `day_offset`, `scheduled_day_offset`, `communication_day_offset`, `referral_day_offset`, `assigned_since_day_offset`: whole days from the patient's index date (the patient's first event the first time the patient is seen, then kept in the key file so later extracts use the same frame). |
+| `event_date` (or `date`, `service_date`, `encounter_date`, `date_of_service`), `scheduled_date`, `communication_date`, `referral_date`, `order_date` (or `date_ordered`), `assigned_since` | `day_offset`, `scheduled_day_offset`, `communication_day_offset`, `referral_day_offset`, `order_day_offset`, `assigned_since_day_offset`: whole days from the patient's index date (the patient's first event the first time the patient is seen, then kept in the key file so later extracts use the same frame). |
 | `appointment_id` (or `appointment`, `appt_id`, `appointment_number`) | `appointment_id`: `apt_` + 32 lowercase hex digits (128 random bits), kept in the key file. The same appointment ID always gets the same stand-in, like MRNs. Optional: it tells CDQ which rows are the same booked visit or surgery. |
 | `appointment_status` (or `appt_status`, `booking_status`) | Kept as written (`scheduled`, `completed`, `cancelled`, `rescheduled`, `no_show`). |
 | the extract date (`--as-of`; default: the latest event on or before today) | `as_of_day_offset` per patient, and `index_year` (the year of the index date). |
 | `date_of_birth` (or `dob`, `birth_date`), or `patient_age` | `patient_age` in whole years on the extract date; `"90+"` from 90. |
-| `event_type`, `event_code`, `event_code_system`, `encounter_type`, `plan_type`, `sex`, problem list, social-needs flags, assigned pathway and status | Kept as they are. |
+| `event_type`, `event_code`, `event_code_system`, `encounter_type`, `plan_type`, `sex`, social-needs flags, assigned pathway and status | Kept as they are. |
+| Problem list: `active_diagnoses` (or `problem_list`, `active_problems`, `problems`; codes separated by `;` or `\|`), the code of a problem-list row (`event_type` `problem`, `problem_list`, `problem_list_entry`, `active_problem` or `diagnosis_list`), and `history_diagnoses` (or `resolved_diagnoses`, `past_diagnoses`, `problem_history`) | `active_diagnoses` and `history_diagnoses`, per patient, combined from every row. See [Problem-list status](#problem-list-status). |
 | `result_value` | Kept when short and coded (`8.1`, `positive`); dropped when it looks like free text (over 40 characters or 4 words) or contains an email address, URL or phone-like number. |
-| `provider_type` (or `credential`), `specialty` (or `taxonomy`), `department` (or `clinic`), `referred_to_specialty` | Kept as written. These describe the clinician or clinic, not the patient. To leave them out, add `--drop-specialty-columns` on the command line or check *Leave out provider type and specialty* on the browser page. |
+| `provider_type` (or `credential`), `specialty` (or `taxonomy`), `department` (or `clinic`), `referred_to_specialty` (or `referred_specialty`, `referral_specialty`) | Kept as written. These describe the clinician or clinic, not the patient. To leave them out, add `--drop-specialty-columns` on the command line or check *Leave out provider type and specialty* on the browser page. |
 | Columns named with `--keep` (or in the browser page's *Other columns to keep* field) | Copied unchanged, under their own names, onto every event. Never an identifier or date column (see [Keeping other columns](#keeping-other-columns)). |
 | Everything else: names, address, phone, email, `provider` (clinicians' names), NPI numbers, notes, any column it doesn't recognize | Dropped. Each run lists the dropped column names. |
 
 Column names are matched ignoring upper/lower case, with spaces, dots and
 dashes read as underscores. The full list of accepted names is in
 `src/deid.rs` (`ALIASES`).
+
+### Problem-list status
+
+CDQ enrolls patients from `active_diagnoses`, so it must hold **active
+problems only**. If your extract has a status column on problem-list
+rows (`problem_status`, `clinical_status`, `problem_list_status` or
+`diagnosis_status` on any row; a column named just `status` only on
+problem-list rows, since elsewhere it may be a visit's or an order's):
+
+- `active`, `chronic`, `current`, `ongoing`, `recurrence`, `relapse`: the
+  code goes to `active_diagnoses`.
+- `resolved`, `inactive`, `historical`, `history`, `past`, `remission`,
+  `entered in error`, `refuted`, `ruled out`, `deleted`, `removed`,
+  `discontinued`, `cancelled`: the code goes to `history_diagnoses`
+  (separated by `;` in CSV output). CDQ uses history in step logic but
+  never enrolls from it.
+- No status, or a word not listed: the code stays in `active_diagnoses`,
+  as before, and is counted as *no or an unrecognized status*.
+
+A code that is active on any row is active. Each run prints the counts,
+for example
+`Problem list: 12 active, 4 history (...), 3 with no or an unrecognized status (kept as active).`
+If the last number is high, your status values may use words the tool
+doesn't know: map them to `active` or `resolved`.
 
 ### Keeping other columns
 
@@ -526,6 +551,21 @@ from Preact Health. With CDQ:
   file, or use box 2 of the browser page. Rows get an `mrn` and calendar
   dates next to each day offset, and an `original_appointment_id` next to
   each appointment stand-in.
+- **Dates in CDQ's CSV downloads are stand-ins.** CDQ evaluates every
+  patient as of their `as_of_day_offset` and places that on the day it ran
+  the file, so each date in a download is the real date moved by (run day
+  − your `--as-of`): a file de-identified as of 9 December and run on
+  10 December reads one day late. `rematch` puts the real dates back in
+  place (`expected_date`, `actual_date`, `expected_by_date`,
+  `window_open_date`, `trigger_date`, `assigned_since`, and dates inside
+  `note`, `value` and the other text columns). It needs the run day,
+  which it reads from the download's file name
+  (`cdq_deviations_2026-12-10_0932.csv`; if you renamed the file, give
+  `--run-date 2026-12-10`, or fill in *Day CDQ ran the file* on the browser
+  page), and the evaluation date the file was made with, which the key
+  file keeps per patient (key files written before this version don't:
+  give `--as-of`). Don't run `rematch` twice on the same download: the
+  dates would move twice.
 - **Kept columns** (`--keep`) reach CDQ as extra event fields or CSV
   columns. Only keep a column CDQ has asked for, and only after checking
   it holds no identifiers.

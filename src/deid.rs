@@ -4,7 +4,9 @@
 //!
 //! Kept, with the patient ID replaced by its pseudonym and dates by day
 //! offsets: event type, code, code system, encounter type, short results,
-//! sex, plan type, problem list, social-needs flags, assigned pathway and
+//! sex, plan type, problem list (active problems in `active_diagnoses`,
+//! resolved, inactive or historical ones in `history_diagnoses`, by the
+//! problem-list status column), social-needs flags, assigned pathway and
 //! status, and provider type, specialty, department and referred-to
 //! specialty (not patient identifiers; CDQ reads them at analysis time;
 //! left out with [`Options::drop_specialty_columns`]). Turned into an age:
@@ -65,6 +67,10 @@ enum Col {
     AssignedSince,
     AppointmentId,
     AppointmentStatus,
+    Order,
+    History,
+    ProblemStatus,
+    GenericStatus,
 }
 
 const ALIASES: &[(Col, &[&str])] = &[
@@ -147,7 +153,12 @@ const ALIASES: &[(Col, &[&str])] = &[
     ),
     (
         Col::ReferredToSpecialty,
-        &["referred_to_specialty", "referral_specialty", "referred_to"],
+        &[
+            "referred_to_specialty",
+            "referral_specialty",
+            "referred_specialty",
+            "referred_to",
+        ],
     ),
     (
         Col::Result,
@@ -181,6 +192,7 @@ const ALIASES: &[(Col, &[&str])] = &[
         Col::Referral,
         &["referral_date", "date_referred", "referred_date"],
     ),
+    (Col::Order, &["order_date", "date_ordered", "ordered_date"]),
     (
         Col::Dob,
         &["date_of_birth", "dob", "birth_date", "birthdate"],
@@ -250,7 +262,93 @@ const ALIASES: &[(Col, &[&str])] = &[
         Col::AppointmentStatus,
         &["appointment_status", "appt_status", "booking_status"],
     ),
+    // Problems the extract already lists as history (resolved, past).
+    (
+        Col::History,
+        &[
+            "history_diagnoses",
+            "resolved_diagnoses",
+            "past_diagnoses",
+            "problem_history",
+        ],
+    ),
+    // A problem-list entry's status: active problems go into
+    // `active_diagnoses`, resolved, inactive or historical ones into
+    // `history_diagnoses` (see [`problem_status`]).
+    (
+        Col::ProblemStatus,
+        &[
+            "problem_status",
+            "clinical_status",
+            "problem_list_status",
+            "diagnosis_status",
+        ],
+    ),
+    // A bare `status` column: read as the problem's status on problem-list
+    // rows only (on other rows it may be an order's or a visit's).
+    (Col::GenericStatus, &["status"]),
 ];
+
+/// Event types that mark a row as a problem-list entry: its code goes into
+/// `active_diagnoses` (when the entry is active) as well as being an event.
+const PROBLEM_TYPES: &[&str] = &[
+    "problem",
+    "problem_list",
+    "problem_list_entry",
+    "active_problem",
+    "diagnosis_list",
+];
+
+/// How a problem-list entry's status reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ProblemState {
+    /// Resolved, inactive, historical, in remission or entered in error.
+    History,
+    /// No status, or a word the tool doesn't know: kept as active.
+    Unknown,
+    /// Active, chronic, recurrence, relapse.
+    Active,
+}
+
+fn problem_status(status: Option<&str>) -> ProblemState {
+    let Some(s) = status else {
+        return ProblemState::Unknown;
+    };
+    let n = norm(s);
+    if matches!(
+        n.as_str(),
+        "active" | "chronic" | "current" | "ongoing" | "recurrence" | "relapse"
+    ) {
+        ProblemState::Active
+    } else if problem_is_inactive(&n) {
+        ProblemState::History
+    } else {
+        ProblemState::Unknown
+    }
+}
+
+fn problem_is_inactive(n: &str) -> bool {
+    matches!(
+        n,
+        "resolved"
+            | "inactive"
+            | "historical"
+            | "history"
+            | "history_of"
+            | "past"
+            | "past_history"
+            | "remission"
+            | "in_remission"
+            | "entered_in_error"
+            | "refuted"
+            | "ruled_out"
+            | "deleted"
+            | "removed"
+            | "discontinued"
+            | "cancelled"
+            | "canceled"
+    )
+}
 
 fn norm(h: &str) -> String {
     h.trim_start_matches('\u{feff}')
@@ -349,6 +447,7 @@ const EVENT_KEYS: &[&str] = &[
     "scheduled_day_offset",
     "communication_day_offset",
     "referral_day_offset",
+    "order_day_offset",
     "appointment_id",
     "appointment_status",
 ];
@@ -414,6 +513,7 @@ pub fn keep_refusal(name: &str) -> Option<&'static str> {
         Col::Scheduled,
         Col::Communication,
         Col::Referral,
+        Col::Order,
         Col::AssignedSince,
     ]) || sub(&["date", "timestamp"])
         || has(&["dt", "dttm"])
@@ -505,6 +605,15 @@ pub struct Report {
     pub rows_bad_date: u64,
     pub results_dropped: u64,
     pub assigned_since_unreadable: u64,
+    /// Problem-list codes (per patient) whose status says active: in
+    /// `active_diagnoses`.
+    pub problems_active: u64,
+    /// Problem-list codes every entry of which is resolved, inactive or
+    /// historical: in `history_diagnoses`, not `active_diagnoses`.
+    pub problems_history: u64,
+    /// Problem-list codes with no status, or one the tool doesn't know:
+    /// kept in `active_diagnoses`.
+    pub problems_status_unknown: u64,
     /// Column names dropped (never their values).
     pub columns_dropped: Vec<String>,
     /// Column names copied unchanged ([`Options::keep`]), as written in the
@@ -545,20 +654,37 @@ impl std::fmt::Display for DeidError {
 
 impl std::error::Error for DeidError {}
 
-/// One event: its date; scheduled, communication and referral dates; and
-/// the fields kept as they are.
-type Event = (
-    NaiveDate,
-    Option<NaiveDate>,
-    Option<NaiveDate>,
-    Option<NaiveDate>,
-    Map<String, Value>,
-);
+/// One event: its date; its other dates (scheduled, communication,
+/// referral, order); and the fields kept as they are.
+struct Event {
+    date: NaiveDate,
+    scheduled: Option<NaiveDate>,
+    communication: Option<NaiveDate>,
+    referral: Option<NaiveDate>,
+    order: Option<NaiveDate>,
+    fields: Map<String, Value>,
+}
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Patient {
     ctx: BTreeMap<Col, String>,
     events: Vec<Event>,
+    /// Problem-list codes in order of first appearance, each with the
+    /// most active state any entry for it has.
+    problems: Vec<(String, ProblemState)>,
+}
+
+impl Patient {
+    fn problem(&mut self, code: &str, state: ProblemState) {
+        let code = code.trim().to_uppercase();
+        if code.is_empty() {
+            return;
+        }
+        match self.problems.iter_mut().find(|(c, _)| *c == code) {
+            Some((_, s)) => *s = (*s).max(state),
+            None => self.problems.push((code, state)),
+        }
+    }
 }
 
 pub struct Output {
@@ -673,12 +799,39 @@ pub fn deidentify_with(
             order.push(mrn.to_string());
             Patient::default()
         });
+        // Problem-list codes: from the problem-list column, and from the
+        // code of a problem-list row; an entry whose status says resolved,
+        // inactive or historical is history, not an active problem.
+        let is_problem_row =
+            get(Col::EventType).is_some_and(|t| PROBLEM_TYPES.contains(&norm(t).as_str()));
+        let status = get(Col::ProblemStatus).or_else(|| {
+            if is_problem_row {
+                get(Col::GenericStatus)
+            } else {
+                None
+            }
+        });
+        let state = problem_status(status);
+        if let Some(v) = get(Col::Problems) {
+            for code in v.split([';', '|']) {
+                p.problem(code, state);
+            }
+        }
+        if is_problem_row {
+            if let Some(code) = get(Col::EventCode) {
+                p.problem(code, state);
+            }
+        }
+        if let Some(v) = get(Col::History) {
+            for code in v.split([';', '|']) {
+                p.problem(code, ProblemState::History);
+            }
+        }
         for c in [
             Col::Dob,
             Col::Age,
             Col::Sex,
             Col::Plan,
-            Col::Problems,
             Col::Food,
             Col::Housing,
             Col::Transport,
@@ -727,8 +880,8 @@ pub fn deidentify_with(
         None => patients
             .values()
             .flat_map(|p| p.events.iter())
-            .filter(|e| e.1.is_none())
-            .map(|e| e.0)
+            .filter(|e| e.scheduled.is_none())
+            .map(|e| e.date)
             .filter(|d| *d <= today)
             .max()
             .ok_or(DeidError::NoDates)?,
@@ -741,18 +894,22 @@ pub fn deidentify_with(
         let first = p
             .events
             .iter()
-            .map(|e| e.0)
-            .chain(p.events.iter().filter_map(|e| e.1))
+            .map(|e| e.date)
+            .chain(p.events.iter().filter_map(|e| e.scheduled))
+            .chain(p.events.iter().filter_map(|e| e.order))
             .min()
             .unwrap_or(as_of);
         let (entry, is_new) = key.get_or_insert(mrn, first).map_err(DeidError::Key)?;
         report.new_patients += is_new as u64;
         let entry = entry.clone();
+        // Kept so `rematch` can turn CDQ's stand-in dates back into real ones.
+        key.set_as_of(mrn, as_of);
         let index = entry.index_date;
         let off = |d: NaiveDate| (d - index).num_days();
         let mut events = Vec::with_capacity(p.events.len());
-        for (date, scheduled, comm, referral, mut e) in std::mem::take(&mut p.events) {
-            e.insert("day_offset".into(), json!(off(date)));
+        for ev in std::mem::take(&mut p.events) {
+            let mut e = ev.fields;
+            e.insert("day_offset".into(), json!(off(ev.date)));
             // The appointment ID read from the row becomes its stand-in.
             if let Some(Value::String(raw)) = e.get("appointment_id").cloned() {
                 let (a, is_new) = key.appointment_or_insert(&raw).map_err(DeidError::Key)?;
@@ -760,9 +917,10 @@ pub fn deidentify_with(
                 report.new_appointments += is_new as u64;
             }
             for (k, d) in [
-                ("scheduled_day_offset", scheduled),
-                ("communication_day_offset", comm),
-                ("referral_day_offset", referral),
+                ("scheduled_day_offset", ev.scheduled),
+                ("communication_day_offset", ev.communication),
+                ("referral_day_offset", ev.referral),
+                ("order_day_offset", ev.order),
             ] {
                 if let Some(d) = d {
                     e.insert(k.into(), json!(off(d)));
@@ -794,13 +952,27 @@ pub fn deidentify_with(
                 ctx.insert(k.into(), json!(v));
             }
         }
-        if let Some(v) = p.ctx.get(&Col::Problems) {
-            let codes: Vec<String> = v
-                .split([';', '|'])
-                .map(|c| c.trim().to_uppercase())
-                .filter(|c| !c.is_empty())
-                .collect();
-            ctx.insert("active_diagnoses".into(), json!(codes));
+        if !p.problems.is_empty() {
+            let of = |want: &dyn Fn(ProblemState) -> bool| -> Vec<&str> {
+                p.problems
+                    .iter()
+                    .filter(|(_, s)| want(*s))
+                    .map(|(c, _)| c.as_str())
+                    .collect()
+            };
+            let active = of(&|s| s != ProblemState::History);
+            let history = of(&|s| s == ProblemState::History);
+            for (_, s) in &p.problems {
+                match s {
+                    ProblemState::Active => report.problems_active += 1,
+                    ProblemState::History => report.problems_history += 1,
+                    ProblemState::Unknown => report.problems_status_unknown += 1,
+                }
+            }
+            ctx.insert("active_diagnoses".into(), json!(active));
+            if !history.is_empty() {
+                ctx.insert("history_diagnoses".into(), json!(history));
+            }
         }
         let flags: Vec<&str> = [
             (Col::Food, "food_insecurity"),
@@ -935,9 +1107,17 @@ fn push_event<'a>(
     for (i, name) in kept {
         e.insert(name.clone(), json!(rec.get(*i).unwrap_or("")));
     }
-    let comm = date_of(Col::Communication, report);
+    let communication = date_of(Col::Communication, report);
     let referral = date_of(Col::Referral, report);
-    p.events.push((date, scheduled, comm, referral, e));
+    let order = date_of(Col::Order, report);
+    p.events.push(Event {
+        date,
+        scheduled,
+        communication,
+        referral,
+        order,
+        fields: e,
+    });
 }
 
 /// The CSV columns, besides the provider and kept columns.
@@ -954,10 +1134,12 @@ const CSV_COLS: &[&str] = &[
     "scheduled_day_offset",
     "communication_day_offset",
     "referral_day_offset",
+    "order_day_offset",
     "patient_age",
     "patient_sex",
     "plan_type",
     "active_diagnoses",
+    "history_diagnoses",
     "sdoh_food_insecurity",
     "sdoh_housing_instability",
     "sdoh_transportation",
@@ -1067,10 +1249,12 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
                 s(e.get("scheduled_day_offset")),
                 s(e.get("communication_day_offset")),
                 s(e.get("referral_day_offset")),
+                s(e.get("order_day_offset")),
                 s(ctx.get("patient_age")),
                 s(ctx.get("patient_sex")),
                 s(ctx.get("plan_type")),
                 s(ctx.get("active_diagnoses")),
+                s(ctx.get("history_diagnoses")),
                 flag("food_insecurity"),
                 flag("housing_instability"),
                 flag("transportation"),

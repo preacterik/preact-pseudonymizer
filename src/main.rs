@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow_free::{fail, Result};
-use cdq_pseudonym::{deidentify_with, rematch_csv, rematch_json, to_csv, Crosswalk, Options};
+use cdq_pseudonym::{
+    csv_needs_run_date, deidentify_with, rematch_csv_with, rematch_json, run_date_from_file_name,
+    to_csv, Crosswalk, Options, RematchOptions,
+};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 
@@ -61,7 +64,8 @@ enum Cmd {
         keep: Vec<String>,
     },
     /// Put MRNs (and dates, from day offsets) back into results keyed by
-    /// pseudonym.
+    /// pseudonym. In a CDQ CSV download the stand-in dates (expected,
+    /// actual, due dates…) are turned back into real dates.
     Rematch {
         /// Results keyed by pseudonym: JSON (for example a CDQ API
         /// response) or CSV.
@@ -70,6 +74,15 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         key: PathBuf,
+        /// The day CDQ ran the file (its CSV dates count back from it).
+        /// Default: the date in the download's file name
+        /// (cdq_deviations_2026-12-10_0932.csv).
+        #[arg(long)]
+        run_date: Option<NaiveDate>,
+        /// The evaluation date the file was de-identified with (its
+        /// --as-of). Default: each patient's, kept in the crosswalk.
+        #[arg(long)]
+        as_of: Option<NaiveDate>,
     },
 }
 
@@ -195,6 +208,12 @@ fn run(cli: Cli) -> Result<()> {
                 "Left out: {} rows without a patient, {} without a date, {} unreadable dates, {} free-text results, {} unreadable assignment dates.",
                 r.rows_without_patient, r.rows_without_date, r.rows_bad_date, r.results_dropped, r.assigned_since_unreadable
             );
+            if r.problems_active + r.problems_history + r.problems_status_unknown > 0 {
+                eprintln!(
+                    "Problem list: {} active, {} history (resolved, inactive or historical; written to history_diagnoses), {} with no or an unrecognized status (kept as active).",
+                    r.problems_active, r.problems_history, r.problems_status_unknown
+                );
+            }
             if !r.columns_dropped.is_empty() {
                 eprintln!("Columns dropped: {}", r.columns_dropped.join(", "));
             }
@@ -212,25 +231,58 @@ fn run(cli: Cli) -> Result<()> {
                 }
             );
         }
-        Cmd::Rematch { input, out, key } => {
+        Cmd::Rematch {
+            input,
+            out,
+            key,
+            run_date,
+            as_of,
+        } => {
             if !key.exists() {
                 return fail("the crosswalk file doesn't exist");
             }
-            let (cw, _) = load_key(&key)?;
             let data = read(&input)?;
+            let run_date = run_date.or_else(|| {
+                input
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(run_date_from_file_name)
+            });
+            if ext(&input) != "json" && run_date.is_none() && csv_needs_run_date(&data) {
+                return fail(
+                    "this CDQ download shows stand-in dates counted back from the day CDQ ran it, \
+                     and its file name doesn't say which day that was: give --run-date YYYY-MM-DD",
+                );
+            }
+            let (cw, _) = load_key(&key)?;
             let (bytes, r) = match ext(&input).as_str() {
                 "json" => {
                     let mut v: serde_json::Value = serde_json::from_slice(&data)?;
                     let r = rematch_json(&mut v, &cw);
                     (serde_json::to_vec_pretty(&v)?, r)
                 }
-                _ => rematch_csv(&data, &cw)?,
+                _ => rematch_csv_with(&data, &cw, RematchOptions { run_date, as_of })?,
             };
             write_atomic(&out, &bytes)?;
             eprintln!(
                 "{} rows: {} matched to MRNs, {} pseudonyms not in this crosswalk. {} holds MRNs: keep it in your environment.",
                 r.rows, r.matched, r.unknown, out.display()
             );
+            if r.dates_restored > 0 {
+                eprintln!(
+                    "{} dates restored from CDQ's stand-ins (run day {}).",
+                    r.dates_restored,
+                    run_date
+                        .map(|d| d.to_string())
+                        .unwrap_or_else(|| "from the file".into())
+                );
+            }
+            if r.dates_not_restored > 0 {
+                eprintln!(
+                    "Warning: {} stand-in dates left as they are (patients without an evaluation date in the crosswalk): give --as-of with the date the file was de-identified as of.",
+                    r.dates_not_restored
+                );
+            }
         }
     }
     Ok(())
