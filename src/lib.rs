@@ -20,4 +20,7 @@ pub use crosswalk::{
 pub use deid::{
     deidentify, deidentify_with, keep_refusal, keep_warning, to_csv, DeidError, Options, Report,
 };
-pub use rematch::{rematch_csv, rematch_json, Rematched};
+pub use rematch::{
+    csv_needs_run_date, rematch_csv, rematch_csv_with, rematch_json, run_date_from_file_name,
+    RematchOptions, Rematched,
+};

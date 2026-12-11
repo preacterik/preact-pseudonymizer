@@ -40,6 +40,12 @@ pub struct Entry {
     /// The date day offsets count from; kept so the same patient keeps the
     /// same frame across runs.
     pub index_date: NaiveDate,
+    /// The evaluation date of the latest extract the patient was in
+    /// (`as_of_day_offset` counts to it). CDQ shows an upload's dates as
+    /// stand-ins counted back from the day it ran, and `rematch` needs this
+    /// date to turn them back. Absent in files written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<NaiveDate>,
 }
 
 /// One appointment: its stand-in and the client's appointment ID.
@@ -155,8 +161,16 @@ impl Crosswalk {
             id,
             mrn: mrn.to_string(),
             index_date,
+            as_of: None,
         });
         Ok((self.entries.last().expect("just pushed"), true))
+    }
+
+    /// Record the evaluation date the patient's latest extract used.
+    pub fn set_as_of(&mut self, mrn: &str, as_of: NaiveDate) {
+        if let Some(&i) = self.by_mrn.get(mrn) {
+            self.entries[i].as_of = Some(as_of);
+        }
     }
 
     pub fn appointments(&self) -> &[AppointmentEntry] {

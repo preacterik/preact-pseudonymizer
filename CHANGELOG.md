@@ -7,6 +7,26 @@ follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `rematch` turns the stand-in dates in CDQ's CSV downloads (`expected_date`,
+  `actual_date`, `expected_by_date`, `window_open_date`, `trigger_date`,
+  `assigned_since`, and dates written in `note`, `value`, `recommendation`,
+  `in_the_file` and `care_under_way`) back into real dates. CDQ counts
+  those back from the day it ran the file, so a file de-identified as of
+  one day and run the next read one day late. The run day comes from the
+  download's file name or `--run-date`; the evaluation date is now kept per
+  patient in the key file (`as_of`), or given with `--as-of`.
+- `order_date` (or `date_ordered`, `ordered_date`) becomes
+  `order_day_offset` instead of being dropped (and counts toward the index
+  date), and `rematch` adds `order_date` back.
+- `referred_specialty` is read as `referred_to_specialty`.
+- Problem-list status (`problem_status`, `clinical_status`,
+  `problem_list_status`, `diagnosis_status`, or `status` on problem-list
+  rows): active problems go to `active_diagnoses`; resolved, inactive or
+  historical ones to a new `history_diagnoses` field. A missing or
+  unrecognized status keeps the code active. Problem-list rows
+  (`event_type` `problem`, `problem_list`, …) add their code to the list,
+  and codes from every row are combined (before, only the first row's list
+  was kept). The summary counts active, history and unknown-status problems.
 - Appointment IDs: an `appointment_id` column (or `appointment`,
   `appt_id`, `appointment_number`) is replaced by a random stand-in
   (`apt_` + 32 lowercase hex digits) kept in the key file, the same ID

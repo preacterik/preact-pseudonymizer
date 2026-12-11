@@ -16,7 +16,9 @@
 //!   (the last two optional)
 //!   → `{"ok": true, "output": "...", "key": "<new key file text>", "report": {...},
 //!   "warning": "..." | null}` (`warning` when columns were kept)
-//! - `{"op": "rematch", "input": "...", "format": "json" | "csv", "key": "...", "passphrase": ...}`
+//! - `{"op": "rematch", "input": "...", "format": "json" | "csv", "key": "...", "passphrase": ...,
+//!   "file_name": "cdq_deviations_2026-12-10_0932.csv", "run_date": null | "YYYY-MM-DD",
+//!   "as_of": null | "YYYY-MM-DD"}`
 //!   → `{"ok": true, "output": "...", "rows": n, "matched": n, "unknown": n}`
 //!
 //! Errors: `{"ok": false, "error": "..."}`.
@@ -25,7 +27,10 @@ use chrono::NaiveDate;
 use serde_json::{json, Value};
 
 use crate::deid::keep_warning;
-use crate::{deidentify_with, rematch_csv, rematch_json, to_csv, Crosswalk, Options};
+use crate::{
+    deidentify_with, rematch_csv_with, rematch_json, run_date_from_file_name, to_csv, Crosswalk,
+    Options, RematchOptions,
+};
 
 #[link(wasm_import_module = "env")]
 extern "C" {
@@ -135,12 +140,21 @@ fn run(req: &Value) -> Result<Value, String> {
                     )
                 }
                 _ => {
-                    let (b, r) = rematch_csv(input.as_bytes(), &key).map_err(|e| e.to_string())?;
+                    let run_date = date(&req["run_date"])
+                        .or_else(|| req["file_name"].as_str().and_then(run_date_from_file_name));
+                    let options = RematchOptions {
+                        run_date,
+                        as_of: date(&req["as_of"]),
+                    };
+                    let (b, r) = rematch_csv_with(input.as_bytes(), &key, options)
+                        .map_err(|e| e.to_string())?;
                     (String::from_utf8_lossy(&b).to_string(), r)
                 }
             };
             Ok(json!({"ok": true, "output": output, "rows": r.rows,
-                      "matched": r.matched, "unknown": r.unknown}))
+                      "matched": r.matched, "unknown": r.unknown,
+                      "dates_restored": r.dates_restored,
+                      "dates_not_restored": r.dates_not_restored}))
         }
         _ => Err("unknown op".into()),
     }
