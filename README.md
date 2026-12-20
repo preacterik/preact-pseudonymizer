@@ -551,21 +551,30 @@ from Preact Health. With CDQ:
   file, or use box 2 of the browser page. Rows get an `mrn` and calendar
   dates next to each day offset, and an `original_appointment_id` next to
   each appointment stand-in.
-- **Dates in CDQ's CSV downloads are stand-ins.** CDQ evaluates every
+- **Dates in CDQ's results are stand-ins.** CDQ evaluates every
   patient as of their `as_of_day_offset` and places that on the day it ran
   the file, so each date in a download is the real date moved by (run day
   − your `--as-of`): a file de-identified as of 9 December and run on
   10 December reads one day late. `rematch` puts the real dates back in
-  place (`expected_date`, `actual_date`, `expected_by_date`,
-  `window_open_date`, `trigger_date`, `assigned_since`, and dates inside
-  `note`, `value` and the other text columns). It needs the run day,
-  which it reads from the download's file name
-  (`cdq_deviations_2026-12-10_0932.csv`; if you renamed the file, give
-  `--run-date 2026-12-10`, or fill in *Day CDQ ran the file* on the browser
-  page), and the evaluation date the file was made with, which the key
-  file keeps per patient (key files written before this version don't:
-  give `--as-of`). Don't run `rematch` twice on the same download: the
-  dates would move twice.
+  place: every date column (`due_date`, `last_done_date`,
+  `earliest_due_date`, `expected_date`, `actual_date`, `expected_by_date`,
+  `window_open_date`, `trigger_date`, `assigned_since`, `hedis_last_date`,
+  `evaluation_date`, …) and dates inside `note`, `what_to_do`,
+  `top_actions`, `recommendation` and the other text columns. In a JSON
+  API response, "day N" in `note`, `recommendation` and `implied_by`
+  becomes a date too. It needs the run day, which it reads from the
+  download's `evaluation_date` column (the worklists have one) or its file
+  name (`cdq_deviations_2026-12-10_0932UTC.csv`; if you renamed the file,
+  give `--run-date 2026-12-10`, or fill in *Day CDQ ran the file* on the
+  browser page), and the evaluation date the file was made with, which the
+  key file keeps per patient. Give `--as-of` when the key file is from
+  before this was kept, or when the same patient was de-identified in
+  extracts with different evaluation dates (the tool can't tell which one
+  CDQ ran). When either date is unknown, `rematch` writes nothing and says
+  what to give, rather than leave stand-ins mixed with real dates. Only
+  rows of patients in the key file are moved: rows with any other ID (an
+  exact-date upload, another key file) are left as they are. Don't run
+  `rematch` twice on the same download: the dates would move twice.
 - **Kept columns** (`--keep`) reach CDQ as extra event fields or CSV
   columns. Only keep a column CDQ has asked for, and only after checking
   it holds no identifiers.

@@ -80,7 +80,9 @@ enum Cmd {
         #[arg(long)]
         run_date: Option<NaiveDate>,
         /// The evaluation date the file was de-identified with (its
-        /// --as-of). Default: each patient's, kept in the crosswalk.
+        /// --as-of). Default: each patient's, kept in the crosswalk; needed
+        /// for a patient de-identified in extracts with different
+        /// evaluation dates, or a key file from before it was kept.
         #[arg(long)]
         as_of: Option<NaiveDate>,
     },
@@ -263,6 +265,11 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 _ => rematch_csv_with(&data, &cw, RematchOptions { run_date, as_of })?,
             };
+            // Stand-in dates that can't be turned back: refuse rather than
+            // write a file that mixes real dates and stand-ins.
+            if let Some(why) = r.refusal() {
+                return fail(format!("nothing written: {why}"));
+            }
             write_atomic(&out, &bytes)?;
             eprintln!(
                 "{} rows: {} matched to MRNs, {} pseudonyms not in this crosswalk. {} holds MRNs: keep it in your environment.",
@@ -277,10 +284,10 @@ fn run(cli: Cli) -> Result<()> {
                         .unwrap_or_else(|| "from the file".into())
                 );
             }
-            if r.dates_not_restored > 0 {
+            if r.days_in_text_restored > 0 {
                 eprintln!(
-                    "Warning: {} stand-in dates left as they are (patients without an evaluation date in the crosswalk): give --as-of with the date the file was de-identified as of.",
-                    r.dates_not_restored
+                    "{} dates written as \"day N\" in notes restored.",
+                    r.days_in_text_restored
                 );
             }
         }

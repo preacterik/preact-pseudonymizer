@@ -56,7 +56,9 @@
   <input id="pass2" type="password" autocomplete="current-password">
   <label for="rundate">Day CDQ ran the file (optional: read from a CDQ download's file name, such as cdq_deviations_2026-12-10_0932.csv)</label>
   <input id="rundate" type="date">
-  <p class="note">CDQ's CSV downloads show stand-in dates counted back from the day it ran the file. Re-matching turns them back into real dates using that day and the evaluation date kept in the crosswalk.</p>
+  <label for="rasof">Evaluation date the file was de-identified as of (optional: kept in the crosswalk; needed only if you're asked for it)</label>
+  <input id="rasof" type="date">
+  <p class="note">CDQ's results show stand-in dates counted back from the day it ran the file. Re-matching turns them back into real dates, including dates in notes and in "what to do", using that day and the evaluation date kept in the crosswalk. If either is unknown, nothing is saved and you're told what to enter. Rows of patients not in this crosswalk are left as they are.</p>
   <p><button id="go2" type="button">Re-match</button></p>
   <p id="out2" class="note" aria-live="polite"></p>
 </fieldset>
@@ -161,12 +163,13 @@ document.getElementById("go2").addEventListener("click", async () => {
     passphrase: document.getElementById("pass2").value || null,
     file_name: f.name,
     run_date: document.getElementById("rundate").value || null,
+    as_of: document.getElementById("rasof").value || null,
   });
   if (!res.ok) return show(out, res.error, true);
   save("rematched." + (isJson ? "json" : "csv"), res.output, isJson ? "application/json" : "text/csv");
   show(out, `${res.rows} rows: ${res.matched} matched, ${res.unknown} not in this crosswalk. ` +
     (res.dates_restored ? `${res.dates_restored} dates restored from CDQ's stand-ins. ` : "") +
-    (res.dates_not_restored ? `Warning: ${res.dates_not_restored} stand-in dates left as they are: enter the day CDQ ran the file. ` : "") +
+    (res.days_in_text_restored ? `${res.days_in_text_restored} "day N" dates in notes restored. ` : "") +
     "The saved file holds MRNs: keep it in your environment.");
 });
 

@@ -151,10 +151,16 @@ fn run(req: &Value) -> Result<Value, String> {
                     (String::from_utf8_lossy(&b).to_string(), r)
                 }
             };
+            if let Some(why) = r.refusal() {
+                return Err(why
+                    .replace("(--run-date YYYY-MM-DD)", "(the CDQ run day field)")
+                    .replace("(--as-of YYYY-MM-DD)", "(the evaluation date field)"));
+            }
             Ok(json!({"ok": true, "output": output, "rows": r.rows,
                       "matched": r.matched, "unknown": r.unknown,
                       "dates_restored": r.dates_restored,
-                      "dates_not_restored": r.dates_not_restored}))
+                      "dates_not_restored": r.dates_not_restored,
+                      "days_in_text_restored": r.days_in_text_restored}))
         }
         _ => Err("unknown op".into()),
     }
