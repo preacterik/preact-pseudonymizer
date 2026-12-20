@@ -7,6 +7,23 @@ follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `rematch` also restores the worklist dates (`due_date`, `last_done_date`,
+  `earliest_due_date`, `hedis_last_date`) and dates written in `what_to_do`
+  and `top_actions`, and turns "day N" in a JSON response's `note`,
+  `recommendation` and `implied_by` into a date from the patient's index
+  date.
+- The key file keeps a patient's earlier evaluation dates when they differ
+  (`earlier_as_of`); older key files still load.
+
+### Changed
+- `rematch` refuses, writing nothing, when a stand-in date can't be turned
+  back (no run day; no evaluation date in an older key file; a patient in
+  extracts with different evaluation dates), and says what to give
+  (`--run-date` or `--as-of`), instead of leaving stand-ins in with a
+  warning. The browser page has an evaluation date field for this.
+- Only rows of patients in the key file have their dates moved; rows with
+  other IDs (such as an exact-date upload) are left as they are, even with
+  `--as-of`.
 - `rematch` turns the stand-in dates in CDQ's CSV downloads (`expected_date`,
   `actual_date`, `expected_by_date`, `window_open_date`, `trigger_date`,
   `assigned_since`, and dates written in `note`, `value`, `recommendation`,

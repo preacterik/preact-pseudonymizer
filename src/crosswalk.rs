@@ -46,6 +46,19 @@ pub struct Entry {
     /// date to turn them back. Absent in files written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub as_of: Option<NaiveDate>,
+    /// Evaluation dates of earlier extracts the patient was in, when they
+    /// differ from `as_of`. With any, `rematch` can't tell which extract a
+    /// result came from, and asks for `--as-of`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_as_of: Vec<NaiveDate>,
+}
+
+impl Entry {
+    /// The evaluation date this patient's results count back to, when the
+    /// key file can say: one extract, or every extract on one date.
+    pub fn sole_as_of(&self) -> Option<NaiveDate> {
+        self.as_of.filter(|_| self.earlier_as_of.is_empty())
+    }
 }
 
 /// One appointment: its stand-in and the client's appointment ID.
@@ -162,6 +175,7 @@ impl Crosswalk {
             mrn: mrn.to_string(),
             index_date,
             as_of: None,
+            earlier_as_of: Vec::new(),
         });
         Ok((self.entries.last().expect("just pushed"), true))
     }
@@ -169,7 +183,13 @@ impl Crosswalk {
     /// Record the evaluation date the patient's latest extract used.
     pub fn set_as_of(&mut self, mrn: &str, as_of: NaiveDate) {
         if let Some(&i) = self.by_mrn.get(mrn) {
-            self.entries[i].as_of = Some(as_of);
+            let e = &mut self.entries[i];
+            if let Some(prev) = e.as_of.filter(|&p| p != as_of) {
+                if !e.earlier_as_of.contains(&prev) {
+                    e.earlier_as_of.push(prev);
+                }
+            }
+            e.as_of = Some(as_of);
         }
     }
 

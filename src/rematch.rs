@@ -17,7 +17,18 @@
 //! [`STAND_IN_TEXT_COLUMNS`]) are put back to real dates in place, given the
 //! run day ([`RematchOptions::run_date`], or an `evaluation_date` column)
 //! and the evaluation date the patient was de-identified with (kept in the
-//! crosswalk, or [`RematchOptions::as_of`]).
+//! crosswalk, or [`RematchOptions::as_of`]). Only rows whose patient is
+//! in the crosswalk are moved: their file was made by this tool, so CDQ ran
+//! it with day offsets. A row with a patient ID the crosswalk doesn't know
+//! (an exact-date upload, another key file) is left as it is.
+//! When a stand-in can't be turned back (no run day, no evaluation date, or
+//! a patient in extracts with different evaluation dates),
+//! [`Rematched::refusal`] says why, and the command and the browser page
+//! write nothing rather than guess.
+//!
+//! In a JSON response, CDQ writes a date inside text as "day N" (N days
+//! from the patient's index date: `note`, `recommendation`, `implied_by`);
+//! those become real dates too.
 
 use chrono::{Days, NaiveDate, TimeDelta};
 use serde_json::{Map, Value};
@@ -32,9 +43,49 @@ pub struct Rematched {
     /// Stand-in dates put back to real dates.
     pub dates_restored: u64,
     /// Stand-in dates left as they are: no run day, or no evaluation date
-    /// for the patient (a crosswalk written before it was kept, or a
-    /// pseudonym not in it, without [`RematchOptions::as_of`]).
+    /// for the patient (a crosswalk written before it was kept, without
+    /// [`RematchOptions::as_of`]). Includes `dates_no_run_day` and
+    /// `dates_ambiguous`.
     pub dates_not_restored: u64,
+    /// Of those, on rows with no run day (no `evaluation_date` column and
+    /// no [`RematchOptions::run_date`]).
+    pub dates_no_run_day: u64,
+    /// Of those, of patients the crosswalk has in extracts with different
+    /// evaluation dates (see [`crate::Entry::earlier_as_of`]), without
+    /// [`RematchOptions::as_of`].
+    pub dates_ambiguous: u64,
+    /// "day N" in JSON text turned into dates.
+    pub days_in_text_restored: u64,
+}
+
+impl Rematched {
+    /// Why the result can't be written with real dates, when it can't: the
+    /// command and the browser page refuse rather than leave stand-ins in.
+    pub fn refusal(&self) -> Option<String> {
+        if self.dates_not_restored == 0 {
+            return None;
+        }
+        let n = self.dates_not_restored;
+        Some(if self.dates_no_run_day > 0 {
+            format!(
+                "{n} dates in this CDQ download are stand-ins counted back from the day CDQ ran it, \
+                 and neither the file nor its name says which day that was: give the run day \
+                 (--run-date YYYY-MM-DD)"
+            )
+        } else if self.dates_ambiguous > 0 {
+            format!(
+                "{n} dates belong to patients this key file has in extracts with different \
+                 evaluation dates, so which extract these results came from is unknown: give the \
+                 evaluation date the file CDQ ran was de-identified as of (--as-of YYYY-MM-DD)"
+            )
+        } else {
+            format!(
+                "{n} dates belong to patients whose evaluation date this key file doesn't keep \
+                 (it was written by an older version of the tool): give the evaluation date the \
+                 file was de-identified as of (--as-of YYYY-MM-DD)"
+            )
+        })
+    }
 }
 
 /// What `rematch` needs to put CDQ's stand-in dates back.
@@ -60,6 +111,11 @@ pub const STAND_IN_DATE_COLUMNS: &[&str] = &[
     "trigger_date",
     "booked_date",
     "cancelled_date",
+    // Step statuses and the worklists.
+    "last_done_date",
+    "hedis_last_date",
+    "due_date",
+    "earliest_due_date",
 ];
 
 /// CDQ download columns whose text may name stand-in dates ("Booked surgery
@@ -70,6 +126,9 @@ pub const STAND_IN_TEXT_COLUMNS: &[&str] = &[
     "recommendation",
     "in_the_file",
     "care_under_way",
+    // The worklists.
+    "what_to_do",
+    "top_actions",
 ];
 
 /// The column CDQ may give the run day in, per row.
@@ -202,6 +261,13 @@ fn row(o: &mut Map<String, Value>, key: &Crosswalk, r: &mut Rematched) {
     };
     r.matched += 1;
     let (mrn, index) = (e.mrn.clone(), e.index_date);
+    for k in DAY_TEXT_FIELDS {
+        if let Some(Value::String(t)) = o.get_mut(*k) {
+            let (text, n) = days_in_text(t, index);
+            *t = text;
+            r.days_in_text_restored += n;
+        }
+    }
     let mut out = Map::with_capacity(o.len() + 4);
     for (k, v) in std::mem::take(o) {
         let is_pid = k == "patient_id";
@@ -218,6 +284,45 @@ fn row(o: &mut Map<String, Value>, key: &Crosswalk, r: &mut Rematched) {
         }
     }
     *o = out;
+}
+
+/// JSON fields where CDQ writes a date inside text as "day N".
+const DAY_TEXT_FIELDS: &[&str] = &["note", "recommendation", "implied_by"];
+
+/// Every "day N" in `text` (N whole days from `index`, maybe negative; not
+/// part of a longer word or number) as a real date; returns the new text
+/// and how many were turned.
+fn days_in_text(text: &str, index: NaiveDate) -> (String, u64) {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut last, mut n) = (0, 0, 0);
+    while let Some(k) = text[i..].find("day ") {
+        let at = i + k;
+        let start = at + 4;
+        let mut end = start + usize::from(b.get(start) == Some(&b'-'));
+        let digits = end;
+        while b.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        let word_before = at > 0 && b[at - 1].is_ascii_alphanumeric();
+        let word_after = b.get(end).is_some_and(|c| c.is_ascii_alphanumeric());
+        let date = (end > digits && !word_before && !word_after)
+            .then(|| text[start..end].parse::<i64>().ok())
+            .flatten()
+            .and_then(|off| add(index, off));
+        match date {
+            Some(d) => {
+                out.push_str(&text[last..at]);
+                out.push_str(&d.to_string());
+                n += 1;
+                last = end;
+                i = end;
+            }
+            None => i = at + 4,
+        }
+    }
+    out.push_str(&text[last..]);
+    (out, n)
 }
 
 fn walk(v: &mut Value, key: &Crosswalk, r: &mut Rematched) {
@@ -283,13 +388,20 @@ pub fn rematch_csv_with(
             Some(_) => r.matched += 1,
             None => r.unknown += 1,
         }
-        // Stand-in → real: + (evaluation date − run day).
+        // Stand-in → real: + (evaluation date − run day). Only a patient
+        // in the crosswalk: their file came from this tool, so CDQ ran it
+        // with day offsets; anyone else's dates are left as they are.
         let run = eval_col
             .and_then(|i| rec.get(i))
             .and_then(|v| NaiveDate::parse_from_str(v.trim(), "%Y-%m-%d").ok())
             .or(options.run_date);
-        let as_of = options.as_of.or_else(|| entry.and_then(|e| e.as_of));
-        let shift = run.zip(as_of).map(|(run, as_of)| as_of - run);
+        let as_of = options.as_of.or_else(|| entry.and_then(|e| e.sole_as_of()));
+        let ambiguous =
+            options.as_of.is_none() && entry.is_some_and(|e| !e.earlier_as_of.is_empty());
+        let shift = run
+            .zip(as_of)
+            .filter(|_| entry.is_some())
+            .map(|(run, as_of)| as_of - run);
         let mut row = Vec::with_capacity(out_headers.len());
         for (i, h) in headers.iter().enumerate() {
             let cell = rec.get(i).unwrap_or("");
@@ -304,8 +416,13 @@ pub fn rematch_csv_with(
                     }
                 } else {
                     row.push(cell.to_string());
-                    if stand_in {
+                    if stand_in && entry.is_some() {
                         r.dates_not_restored += n;
+                        if run.is_none() {
+                            r.dates_no_run_day += n;
+                        } else if ambiguous {
+                            r.dates_ambiguous += n;
+                        }
                     }
                 }
             } else {
