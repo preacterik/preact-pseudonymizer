@@ -3,8 +3,10 @@
 //! ↔ API field mapping").
 //!
 //! Kept, with the patient ID replaced by its pseudonym and dates by day
-//! offsets: event type, code, code system, encounter type, short results,
-//! sex, plan type, problem list (active problems in `active_diagnoses`,
+//! offsets: event type, code, code system, encounter type, short results
+//! and their units, days' supply (a whole number from 1 to 365), sex, plan
+//! type, whether the patient has died (yes or no, never the date), problem
+//! list (active problems in `active_diagnoses`,
 //! resolved, inactive or historical ones in `history_diagnoses`, by the
 //! problem-list status column), social-needs flags, assigned pathway and
 //! status, and provider type, specialty, department and referred-to
@@ -49,12 +51,15 @@ enum Col {
     Department,
     ReferredToSpecialty,
     Result,
+    ResultUnit,
+    DaysSupply,
     Scheduled,
     Communication,
     Referral,
     Dob,
     Age,
     Sex,
+    Deceased,
     Plan,
     Problems,
     Food,
@@ -171,6 +176,28 @@ const ALIASES: &[(Col, &[&str])] = &[
         ],
     ),
     (
+        Col::ResultUnit,
+        &[
+            "result_unit",
+            "result_units",
+            "lab_unit",
+            "unit_of_measure",
+            "uom",
+        ],
+    ),
+    // The days' supply of a medication row: a whole number from 1 to 365
+    // (see [`days_supply`]).
+    (
+        Col::DaysSupply,
+        &[
+            "days_supply",
+            "dayssupply",
+            "supply_days",
+            "days_supplied",
+            "day_supply",
+        ],
+    ),
+    (
         Col::Scheduled,
         &[
             "scheduled_date",
@@ -199,6 +226,16 @@ const ALIASES: &[(Col, &[&str])] = &[
     ),
     (Col::Age, &["patient_age", "age"]),
     (Col::Sex, &["patient_sex", "sex", "gender"]),
+    // Yes or no; never the date of death (see [`died`]).
+    (
+        Col::Deceased,
+        &[
+            "deceased",
+            "is_deceased",
+            "patient_deceased",
+            "deceased_flag",
+        ],
+    ),
     (Col::Plan, &["plan_type", "insurance_type", "payer_type"]),
     (
         Col::Problems,
@@ -424,6 +461,197 @@ fn keep_result(v: &str) -> bool {
         || (digits >= 7 && t.chars().any(|c| matches!(c, '-' | '(' | ')' | ' '))))
 }
 
+/// A result's unit, kept only when every word in it is part of a lab or
+/// vital-sign unit ("pg/mL", "mL/min/1.73m2", "mm[Hg]", "% predicted"): a
+/// name, date or ID in the column never passes.
+fn keep_unit(v: &str) -> bool {
+    const PARTS: &[&str] = &[
+        // Amounts, volumes, lengths, times.
+        "kg",
+        "g",
+        "gm",
+        "mg",
+        "ug",
+        "mcg",
+        "µg",
+        "μg",
+        "ng",
+        "pg",
+        "fg",
+        "lb",
+        "lbs",
+        "oz",
+        "l",
+        "dl",
+        "ml",
+        "ul",
+        "µl",
+        "μl",
+        "fl",
+        "cc",
+        "m",
+        "cm",
+        "mm",
+        "um",
+        "in",
+        "ft",
+        "s",
+        "sec",
+        "min",
+        "h",
+        "hr",
+        "d",
+        "day",
+        "wk",
+        "mo",
+        "yr",
+        "cel",
+        "degc",
+        "degf",
+        // Moles, activity, counts, pressure.
+        "mol",
+        "mmol",
+        "umol",
+        "µmol",
+        "μmol",
+        "nmol",
+        "pmol",
+        "eq",
+        "meq",
+        "osm",
+        "mosm",
+        "iu",
+        "miu",
+        "uiu",
+        "µiu",
+        "μiu",
+        "kiu",
+        "u",
+        "mu",
+        "k",
+        "ku",
+        "cfu",
+        "copies",
+        "cells",
+        "cell",
+        "thou",
+        "mil",
+        "million",
+        "hg",
+        "mmhg",
+        "kpa",
+        "bpm",
+        "beats",
+        "breaths",
+        // Counts written as powers ("10*3/uL", "x10E3/uL").
+        "x",
+        "e",
+        "x10e",
+        // Percents, ratios and scores.
+        "%",
+        "percent",
+        "pct",
+        "predicted",
+        "pred",
+        "of",
+        "ratio",
+        "index",
+        "inr",
+        "score",
+        "points",
+        "units",
+        "unit",
+        "hpf",
+        "lpf",
+        // What it is per.
+        "per",
+        "creat",
+        "creatinine",
+        "cr",
+        "crea",
+        "stool",
+        "feces",
+        "hb",
+        "hgb",
+        "ddu",
+        "feu",
+        "gfr",
+    ];
+    const NUMBERS: &[&str] = &[
+        "1", "2", "3", "6", "9", "10", "12", "24", "73", "100", "1000",
+    ];
+    if v.trim().chars().count() > 24 {
+        return false;
+    }
+    let kind = |c: char| {
+        if c.is_ascii_digit() {
+            1
+        } else if c.is_alphabetic() || matches!(c, '%' | 'µ') {
+            2
+        } else {
+            0
+        }
+    };
+    let t = v.trim().to_lowercase();
+    let runs: Vec<&str> = t
+        .split(|c: char| kind(c) == 0)
+        .flat_map(|w| {
+            let at = w
+                .char_indices()
+                .zip(w.chars().skip(1))
+                .filter(|((_, a), b)| kind(*a) != kind(*b) || *a == '%')
+                .map(|((i, a), _)| i + a.len_utf8());
+            let ends: Vec<usize> = at.chain([w.len()]).collect();
+            let mut from = 0;
+            ends.into_iter()
+                .map(|e| &w[std::mem::replace(&mut from, e)..e])
+                .collect::<Vec<_>>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let digits: usize = runs
+        .iter()
+        .filter(|w| kind(w.chars().next().unwrap_or(' ')) == 1)
+        .map(|w| w.len())
+        .sum();
+    digits <= 5
+        && runs.iter().any(|w| PARTS.contains(w))
+        && runs
+            .iter()
+            .all(|w| PARTS.contains(w) || NUMBERS.contains(w))
+}
+
+/// A days' supply cell as CDQ reads it: a whole number of days from 1 to 365
+/// ("90", "90.0"); `None` for anything else (text, 0, over a year).
+fn days_supply(v: &str) -> Option<i64> {
+    let n: f64 = v.trim().parse().ok()?;
+    (n.is_finite() && n.fract() == 0.0 && (1.0..=365.0).contains(&n)).then_some(n as i64)
+}
+
+/// A deceased cell: yes or no as CDQ reads it, `None` for anything else (a
+/// date of death above all, which is an identifier).
+fn died(v: &str) -> Option<bool> {
+    match v.trim().to_lowercase().as_str() {
+        "1" | "1.0" | "true" | "t" | "yes" | "y" | "positive" | "deceased" | "dead" | "died"
+        | "expired" => Some(true),
+        "0" | "0.0" | "false" | "f" | "no" | "n" | "negative" | "alive" | "living" => Some(false),
+        _ => None,
+    }
+}
+
+/// Columns [`Options::keep`] may name although the tool reads them: it once
+/// dropped them, and `--keep` was the way to send them. Naming one changes
+/// nothing: its values are checked as on any run.
+const KEEP_ALLOWED: [Col; 3] = [Col::DaysSupply, Col::ResultUnit, Col::Deceased];
+
+/// The [`KEEP_ALLOWED`] column a (normalized) name stands for.
+fn keep_allowed(n: &str) -> Option<Col> {
+    ALIASES
+        .iter()
+        .find(|(c, a)| KEEP_ALLOWED.contains(c) && a.contains(&n))
+        .map(|(c, _)| *c)
+}
+
 /// The provider columns, kept as they are: (role, output field).
 const PROVIDER_COLS: [(Col, &str); 4] = [
     (Col::ProviderType, "provider_type"),
@@ -444,6 +672,8 @@ const EVENT_KEYS: &[&str] = &[
     "department",
     "referred_to_specialty",
     "result_value",
+    "result_unit",
+    "days_supply",
     "scheduled_day_offset",
     "communication_day_offset",
     "referral_day_offset",
@@ -479,7 +709,8 @@ pub struct Options {
     /// Columns the tool doesn't recognize to copy unchanged onto each
     /// event, under their own names (matched like every column name). The
     /// run fails if one is missing from the extract, or is an identifier or
-    /// date column ([`keep_refusal`]).
+    /// date column ([`keep_refusal`]). Days' supply, result unit and deceased
+    /// columns may be named, but are read and checked as always, not copied.
     pub keep: Vec<String>,
 }
 
@@ -578,6 +809,9 @@ pub fn keep_refusal(name: &str) -> Option<&'static str> {
     if sub(&["npi"]) {
         return Some("it holds NPI numbers");
     }
+    if keep_allowed(&n).is_some() {
+        return None;
+    }
     if ALIASES.iter().any(|(_, a)| a.contains(&n.as_str())) {
         return Some("the tool already reads a column of this name (see the column table in the README); --keep is only for columns it doesn't recognize");
     }
@@ -604,6 +838,12 @@ pub struct Report {
     pub rows_without_date: u64,
     pub rows_bad_date: u64,
     pub results_dropped: u64,
+    /// Days' supply cells that aren't a whole number from 1 to 365.
+    pub days_supply_dropped: u64,
+    /// Result units that aren't a known unit.
+    pub units_dropped: u64,
+    /// Deceased cells that aren't yes or no (a date of death).
+    pub deceased_dropped: u64,
     pub assigned_since_unreadable: u64,
     /// Problem-list codes (per patient) whose status says active: in
     /// `active_diagnoses`.
@@ -672,6 +912,8 @@ struct Patient {
     /// Problem-list codes in order of first appearance, each with the
     /// most active state any entry for it has.
     problems: Vec<(String, ProblemState)>,
+    /// Any row says the patient has died.
+    deceased: bool,
 }
 
 impl Patient {
@@ -744,7 +986,7 @@ pub fn deidentify_with(
         .map(String::from)
         .collect();
     let idx = columns(&headers, &options);
-    let kept = kept_columns(&headers, &options.keep)?;
+    let kept = kept_columns(&headers, &options.keep, &idx)?;
     let used: Vec<usize> = idx
         .values()
         .copied()
@@ -843,6 +1085,13 @@ pub fn deidentify_with(
         ] {
             if let Some(v) = get(c) {
                 p.ctx.entry(c).or_insert_with(|| v.to_string());
+            }
+        }
+        // Yes on any of the patient's rows.
+        if let Some(v) = get(Col::Deceased) {
+            match died(v) {
+                Some(yes) => p.deceased |= yes,
+                None => report.deceased_dropped += 1,
             }
         }
         let scheduled = get(Col::Scheduled).map(parse_date);
@@ -974,6 +1223,9 @@ pub fn deidentify_with(
                 ctx.insert("history_diagnoses".into(), json!(history));
             }
         }
+        if p.deceased {
+            ctx.insert("deceased".into(), json!(true));
+        }
         let flags: Vec<&str> = [
             (Col::Food, "food_insecurity"),
             (Col::Housing, "housing_instability"),
@@ -1030,12 +1282,20 @@ pub fn deidentify_with(
 }
 
 /// The columns to keep: (index, name as written), in the order given.
-fn kept_columns(headers: &[String], keep: &[String]) -> Result<Vec<(usize, String)>, DeidError> {
+/// Columns the tool reads itself ([`KEEP_ALLOWED`]) aren't among them.
+fn kept_columns(
+    headers: &[String],
+    keep: &[String],
+    idx: &HashMap<Col, usize>,
+) -> Result<Vec<(usize, String)>, DeidError> {
     let normed: Vec<String> = headers.iter().map(|h| norm(h)).collect();
     let mut kept: Vec<(usize, String)> = Vec::new();
     for k in keep.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
         if let Some(why) = keep_refusal(k) {
             return Err(DeidError::KeepRefused(k.to_string(), why.into()));
+        }
+        if keep_allowed(&norm(k)).is_some_and(|c| idx.contains_key(&c)) {
+            continue;
         }
         let i = normed
             .iter()
@@ -1092,6 +1352,23 @@ fn push_event<'a>(
             report.results_dropped += 1;
         }
     }
+    // The result's unit ("pg/mL"): a known unit, else left out.
+    if let Some(v) = get(Col::ResultUnit) {
+        if keep_unit(v) {
+            e.insert("result_unit".into(), json!(v));
+        } else {
+            report.units_dropped += 1;
+        }
+    }
+    // Written as the number read, never as the cell's text.
+    if let Some(v) = get(Col::DaysSupply) {
+        match days_supply(v) {
+            Some(n) => {
+                e.insert("days_supply".into(), json!(n));
+            }
+            None => report.days_supply_dropped += 1,
+        }
+    }
     let date_of = |c: Col, report: &mut Report| match get(c) {
         Some(v) => match parse_date(v) {
             Some(d) => Some(d),
@@ -1131,6 +1408,8 @@ const CSV_COLS: &[&str] = &[
     "event_code_system",
     "encounter_type",
     "result_value",
+    "result_unit",
+    "days_supply",
     "scheduled_day_offset",
     "communication_day_offset",
     "referral_day_offset",
@@ -1140,6 +1419,7 @@ const CSV_COLS: &[&str] = &[
     "plan_type",
     "active_diagnoses",
     "history_diagnoses",
+    "deceased",
     "sdoh_food_insecurity",
     "sdoh_housing_instability",
     "sdoh_transportation",
@@ -1246,6 +1526,8 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
                 s(e.get("event_code_system")),
                 s(e.get("encounter_type")),
                 s(e.get("result_value")),
+                s(e.get("result_unit")),
+                s(e.get("days_supply")),
                 s(e.get("scheduled_day_offset")),
                 s(e.get("communication_day_offset")),
                 s(e.get("referral_day_offset")),
@@ -1255,6 +1537,11 @@ pub fn to_csv(request: &Value) -> Result<Vec<u8>, DeidError> {
                 s(ctx.get("plan_type")),
                 s(ctx.get("active_diagnoses")),
                 s(ctx.get("history_diagnoses")),
+                if ctx["deceased"] == json!(true) {
+                    "yes".to_string()
+                } else {
+                    String::new()
+                },
                 flag("food_insecurity"),
                 flag("housing_instability"),
                 flag("transportation"),

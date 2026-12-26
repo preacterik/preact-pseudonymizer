@@ -60,6 +60,7 @@ enum Cmd {
         /// Copy a column the tool doesn't recognize unchanged, under its own
         /// name (repeat, or separate names with commas). Identifier and
         /// date columns are refused. Make sure it holds no identifiers.
+        /// (Days' supply, result units and deceased are read without this.)
         #[arg(long, value_name = "COLUMN", value_delimiter = ',')]
         keep: Vec<String>,
     },
@@ -207,8 +208,8 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             eprintln!(
-                "Left out: {} rows without a patient, {} without a date, {} unreadable dates, {} free-text results, {} unreadable assignment dates.",
-                r.rows_without_patient, r.rows_without_date, r.rows_bad_date, r.results_dropped, r.assigned_since_unreadable
+                "Left out: {} rows without a patient, {} without a date, {} unreadable dates, {} free-text results, {} unreadable assignment dates, {} days' supply values that aren't 1 to 365, {} result units CDQ doesn't know, {} deceased values that aren't yes or no.",
+                r.rows_without_patient, r.rows_without_date, r.rows_bad_date, r.results_dropped, r.assigned_since_unreadable, r.days_supply_dropped, r.units_dropped, r.deceased_dropped
             );
             if r.problems_active + r.problems_history + r.problems_status_unknown > 0 {
                 eprintln!(

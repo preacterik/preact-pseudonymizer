@@ -44,6 +44,17 @@ for (const keep of ["facility_type", ["Facility Type"]]) {
 }
 const refused = call({ op: "deidentify", extract: kept, key: null, passphrase: null, as_of: "2025-06-30", today: "2026-01-01", format: "json", keep: "Facility Type, first_name" });
 if (refused.ok || !refused.error.includes("first_name")) throw new Error("name column kept " + JSON.stringify(refused));
+const meds = "mrn,event_type,event_date,Days Supply,uom,result_value\nSYN-1,medication,2025-01-10,90.0,,\nSYN-1,medication,2025-04-10,ask Testa,,\nSYN-1,lab,2025-04-11,,pg/mL,950\nSYN-1,lab,2025-04-12,,call Testa at 555-010-0100,950\n";
+for (const keep of [undefined, "days_supply, result_unit"]) {
+  const m = call({ op: "deidentify", extract: meds, key: null, passphrase: null, as_of: "2025-06-30", today: "2026-01-01", format: "json", keep });
+  if (!m.ok) throw new Error(m.error);
+  const ev = JSON.parse(m.output).patients[0].events;
+  if (ev[0].days_supply !== 90 || "days_supply" in ev[1] || ev[2].result_unit !== "pg/mL" || "result_unit" in ev[3] || m.output.includes("Testa") || m.report.days_supply_dropped !== 1 || m.warning !== null) throw new Error("days supply and unit, keep=" + keep + ": " + JSON.stringify(m));
+}
+const died = call({ op: "deidentify", extract: "mrn,event_type,event_date,deceased\nSYN-1,visit,2025-01-10,no\nSYN-1,visit,2025-02-10,Yes\nSYN-2,visit,2025-01-10,2025-03-04\n", key: null, passphrase: null, as_of: "2025-06-30", today: "2026-01-01", format: "json" });
+if (!died.ok) throw new Error(died.error);
+const [one, two] = JSON.parse(died.output).patients;
+if (one.patient_context?.deceased !== true || two.patient_context?.deceased !== undefined || died.report.deceased_dropped !== 1 || died.output.includes("03-04")) throw new Error("deceased " + JSON.stringify(died));
 if (d.warning !== null) throw new Error("warning without kept columns");
 const response = { step_statuses: [{ patient_id: p.patient_id, actual_day_offset: 22 }] };
 const r = call({ op: "rematch", input: JSON.stringify(response), format: "json", key: d.key, passphrase: "a long test passphrase" });

@@ -39,7 +39,7 @@
   <select id="fmt"><option value="json">JSON (patients with their events; CDQ API request)</option><option value="csv">CSV (one row per event)</option></select>
   <label><input id="dropspec" type="checkbox"> Leave out provider type and specialty</label>
   <p class="note">The file this tool makes holds no information that identifies a patient: names, MRNs, dates of birth, calendar dates, addresses and contact details are removed or replaced. Provider type, specialty, department and referred-to specialty columns are kept as they are (they describe the clinician, not the patient). The only clinician information that can remain is a name that is part of a clinic or department title, such as "Smith Family Medicine". A column named "provider", which usually holds clinicians' names, is always left out. Tick this box to leave the specialty and department columns out too.</p>
-  <label for="keep">Other columns to keep as they are (optional; names separated by commas)</label>
+  <label for="keep">Other columns to keep as they are (optional; names separated by commas). Days' supply, result units and deceased (yes or no) are read without being named here.</label>
   <input id="keep" type="text" spellcheck="false" placeholder="for example: facility_type, visit_reason_code">
   <p class="note">Columns the tool doesn't recognize are dropped. Name one here to copy it unchanged instead. <strong>Kept columns are not de-identified:</strong> make sure they hold no identifiers (names, IDs, dates, addresses, contact details or free text). Patient ID, name, address, phone, email, NPI, provider, date of birth and date columns can't be kept.</p>
   <p><button id="go1" type="button">De-identify</button></p>
@@ -137,6 +137,9 @@ document.getElementById("go1").addEventListener("click", async () => {
     (r.problems_active + r.problems_history + r.problems_status_unknown
       ? `Problem list: ${r.problems_active} active, ${r.problems_history} history (history_diagnoses), ${r.problems_status_unknown} with no or an unrecognized status (kept as active). `
       : "") +
+    (r.days_supply_dropped ? `${r.days_supply_dropped} days' supply values that aren't 1 to 365 left out. ` : "") +
+    (r.units_dropped ? `${r.units_dropped} result units CDQ doesn't know left out. ` : "") +
+    (r.deceased_dropped ? `${r.deceased_dropped} deceased values that aren't yes or no left out: send yes or no, never the date of death. ` : "") +
     `Saved the de-identified file and the crosswalk${pass ? " (encrypted)" : " (NOT encrypted)"}. ` +
     (r.columns_dropped.length ? `Columns dropped: ${r.columns_dropped.join(", ")}.` : ""));
   if (res.warning) {

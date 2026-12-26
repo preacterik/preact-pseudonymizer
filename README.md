@@ -231,7 +231,7 @@ De-identify:
 
 ```
 4 rows, 2 patients (2 new), 4 events, evaluated as of 2026-06-30.
-Left out: 0 rows without a patient, 0 without a date, 0 unreadable dates, 1 free-text results, 0 unreadable assignment dates.
+Left out: 0 rows without a patient, 0 without a date, 0 unreadable dates, 1 free-text results, 0 unreadable assignment dates, 0 days' supply values that aren't 1 to 365, 0 result units CDQ doesn't know, 0 deceased values that aren't yes or no.
 Columns dropped: Last Name, First Name, Phone, provider, notes
 Wrote deidentified.json and the crosswalk crosswalk.cdqkey (encrypted). Keep the crosswalk in your environment.
 ```
@@ -355,9 +355,11 @@ the old key file).
     location is itself encrypted and access-controlled.
 - **What leaves your environment** is only the de-identified file a user
   chooses to share: pseudonyms, day offsets, the index year, ages (`90+`
-  from 90), sex, plan type, clinical codes, short coded results, provider
-  type and specialty, pathway information, and any columns the user
-  explicitly kept with `--keep` (copied as they are, after a warning). See
+  from 90), sex, plan type, clinical codes, short coded results and
+  their units, days' supply, whether the patient has died (yes or no),
+  provider type and specialty, pathway
+  information, and any columns the user explicitly kept with `--keep`
+  (copied as they are, after a warning). See
   [Security model](#security-model) for residual risks.
 - **Verify the build.** Check release checksums and Sigstore signatures,
   or build from source (below) and compare.
@@ -379,6 +381,9 @@ the old key file).
 | `event_type`, `event_code`, `event_code_system`, `encounter_type`, `plan_type`, `sex`, social-needs flags, assigned pathway and status | Kept as they are. |
 | Problem list: `active_diagnoses` (or `problem_list`, `active_problems`, `problems`; codes separated by `;` or `\|`), the code of a problem-list row (`event_type` `problem`, `problem_list`, `problem_list_entry`, `active_problem` or `diagnosis_list`), and `history_diagnoses` (or `resolved_diagnoses`, `past_diagnoses`, `problem_history`) | `active_diagnoses` and `history_diagnoses`, per patient, combined from every row. See [Problem-list status](#problem-list-status). |
 | `result_value` | Kept when short and coded (`8.1`, `positive`); dropped when it looks like free text (over 40 characters or 4 words) or contains an email address, URL or phone-like number. |
+| `result_unit` (or `result_units`, `lab_unit`, `unit_of_measure`, `uom`) | Kept when it is a known lab or vital-sign unit (`pg/mL`, `%`, `mL/min/1.73m2`); anything else, such as a name, date or number, is dropped and counted. |
+| `days_supply` (or `DaysSupply`, `supply_days`, `days_supplied`, `day_supply`) | The number of days, when the cell is a whole number from 1 to 365 (`90`, or `90.0`, written as `90`). Anything else is dropped and counted. |
+| `deceased` (or `is_deceased`, `patient_deceased`, `deceased_flag`) | `yes` when any of the patient's rows says so (`yes`, `true`, `1`, `Y`, `deceased`); no is left blank. Anything else is dropped and counted: a **date of death is never written**, so send yes or no. |
 | `provider_type` (or `credential`), `specialty` (or `taxonomy`), `department` (or `clinic`), `referred_to_specialty` (or `referred_specialty`, `referral_specialty`) | Kept as written. These describe the clinician or clinic, not the patient. To leave them out, add `--drop-specialty-columns` on the command line or check *Leave out provider type and specialty* on the browser page. |
 | Columns named with `--keep` (or in the browser page's *Other columns to keep* field) | Copied unchanged, under their own names, onto every event. Never an identifier or date column (see [Keeping other columns](#keeping-other-columns)). |
 | Everything else: names, address, phone, email, `provider` (clinicians' names), NPI numbers, notes, any column it doesn't recognize | Dropped. Each run lists the dropped column names. |
@@ -436,8 +441,10 @@ under its own name:
   or with `dob` or `dt` as a word, such as `admit_dt`) or by its content
   (any value that reads as a date).
   It also refuses names of columns it already reads (they have their own
-  handling) and names it writes itself (such as `day_offset`), and a name
-  that matches no column.
+  handling; `days_supply`, `result_unit` and `deceased` are accepted, but
+  naming them changes nothing: they are read and checked either way) and
+  names it writes itself (such as `day_offset`), and a name that matches no
+  column.
 - **Every run that keeps columns prints a warning** listing them: they are
   copied as is, not de-identified, so you must make sure they hold no
   identifiers (names, IDs, dates, addresses, contact details or free text).
@@ -640,7 +647,7 @@ It prints `Verified OK` for a genuine file.
 
 | Who | Has | Cannot |
 |---|---|---|
-| The recipient of the de-identified file (for example Preact, for CDQ) | Pseudonyms, day offsets, index years, ages (up to 89, or `90+`), sex, plan type, codes, short results, provider type and specialty, pathway names, and any columns you kept with `--keep`. | Map a pseudonym to a patient (it is random and the key file never leaves you). Recover exact dates without another real date tied to the patient. |
+| The recipient of the de-identified file (for example Preact, for CDQ) | Pseudonyms, day offsets, index years, ages (up to 89, or `90+`), sex, plan type, codes, short results and their units, days' supply, provider type and specialty, pathway names, and any columns you kept with `--keep`. | Map a pseudonym to a patient (it is random and the key file never leaves you). Recover exact dates without another real date tied to the patient. |
 | You (the health system) | The extract, the key file, the re-matched results. | n/a: this is your data. |
 | Someone who obtains the de-identified file | What the recipient has. | Re-identify without the key file, except by linking quasi-identifiers (below). |
 | Someone who obtains the key file | MRN to pseudonym and index dates (if unencrypted, or with the passphrase). | Anything else, without the de-identified data or your results. |

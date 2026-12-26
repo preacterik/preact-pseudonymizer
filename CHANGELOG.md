@@ -7,6 +7,19 @@ follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `days_supply` (or `DaysSupply`, `supply_days`, `days_supplied`,
+  `day_supply`) and `result_unit` (or `result_units`, `lab_unit`,
+  `unit_of_measure`, `uom`) are read without `--keep`; before, they were
+  dropped. Days' supply is written only as a whole number from 1 to 365,
+  and other values are dropped and counted; a unit is kept only when it is a known
+  lab or vital-sign unit, and other values are dropped and counted. Both are
+  always columns in CSV output, after `result_value`. Naming them in
+  `--keep` or *Other columns to keep* still works, but no longer copies
+  them unchecked.
+- `deceased` (or `is_deceased`, `patient_deceased`, `deceased_flag`) is read
+  without `--keep`: `yes` when any of the patient's rows says so. A value
+  that isn't yes or no, such as a date of death, is dropped and counted.
+  CSV output has the column after `history_diagnoses`.
 - `rematch` also restores the worklist dates (`due_date`, `last_done_date`,
   `earliest_due_date`, `hedis_last_date`) and dates written in `what_to_do`
   and `top_actions`, and turns "day N" in a JSON response's `note`,
